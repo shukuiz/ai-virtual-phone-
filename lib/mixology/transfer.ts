@@ -5,15 +5,19 @@
 import { downloadFile } from "@/lib/download-utils";
 import {
     MIX_SLOT_ORDER,
+    MIX_UNCONDITIONED_KINDS,
     createMixId,
     type MixCharacterCard,
+    type MixCondition,
     type MixMaterial,
     type MixMaterialKind,
     type MixRecipe,
     type MixSlotEntry,
 } from "./types";
-import { getMixMaterial, isMixBuiltinId, loadMixRecipes, MIX_CABINET_UPDATED_EVENT, saveMixMaterial, saveMixRecipe } from "./storage";
+import { normalizePartCondition } from "./hall-parts";
+import { getMixMaterial, isMixBuiltinId, loadMixRecipes, MIX_CABINET_UPDATED_EVENT, saveMixMaterial, saveMixRecipe, withKeptMixCover } from "./storage";
 import { normalizeMixCardProfile } from "./card-freeform";
+import { stripMixWorldbookLink } from "./library-import";
 
 const FILE_MARK = "float-mixology-material";
 const FILE_VERSION = 1;
@@ -190,7 +194,7 @@ async function buildCardImage(card: MixMaterial): Promise<Uint8Array> {
  * 与应用市场、主题包、正则组这些导出保持同一种行为。
  */
 export async function exportMixMaterialPng(material: MixMaterial): Promise<void> {
-    const payload: MixTransferFile = { mark: FILE_MARK, version: FILE_VERSION, material };
+    const payload: MixTransferFile = { mark: FILE_MARK, version: FILE_VERSION, material: stripMixWorldbookLink(material) };
     const base64 = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
     const png = insertPngTextChunk(await buildCardImage(material), PNG_KEYWORD, base64);
     const blob = new Blob([png.buffer as ArrayBuffer], { type: "image/png" });
@@ -199,13 +203,31 @@ export async function exportMixMaterialPng(material: MixMaterial): Promise<void>
 
 /** 导出一件材料为 .json 文件（同上：iOS 走系统分享） */
 export async function exportMixMaterial(material: MixMaterial): Promise<void> {
-    const payload: MixTransferFile = { mark: FILE_MARK, version: FILE_VERSION, material };
+    const payload: MixTransferFile = { mark: FILE_MARK, version: FILE_VERSION, material: stripMixWorldbookLink(material) };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     await downloadFile(blob, `${safeFileName(material.name)}.json`);
 }
 
 function isMixKind(value: unknown): value is MixMaterialKind {
     return typeof value === "string" && (MIX_SLOT_ORDER as string[]).includes(value);
+}
+
+/**
+ * 材料文件里写好的默认生效条件：认 defaultWhen，手写时顺手写成 when 的也认
+ * （和配方里那一条的写法一样）。形状不对就当没写，不拦导入。
+ * 原版 Float 的文件没有这两个字段，读出来就是没有条件，照常一直出现。
+ */
+function readMixDefaultWhen(record: Record<string, unknown>): MixCondition | undefined {
+    if (MIX_UNCONDITIONED_KINDS.includes(record.kind as MixMaterialKind)) return undefined;
+    const raw = record.defaultWhen !== undefined ? record.defaultWhen : record.when;
+    return raw === undefined ? undefined : (normalizePartCondition(raw) as MixCondition | undefined);
+}
+
+/** 带着默认条件落库：材料上不留 when 这个别名，只留认出来的 defaultWhen */
+function withMixDefaultWhen<T extends Record<string, unknown>>(record: T): T {
+    const { when: _when, defaultWhen: _defaultWhen, ...rest } = record;
+    const defaultWhen = readMixDefaultWhen(record);
+    return (defaultWhen ? { ...rest, defaultWhen } : rest) as unknown as T;
 }
 
 /**
@@ -306,8 +328,8 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
             } as MixCharacterCard));
             continue;
         }
-        materials.push({
-            ...(record as unknown as MixMaterial),
+        materials.push(stripMixWorldbookLink({
+            ...(withMixDefaultWhen(record) as unknown as MixMaterial),
             id: createMixId("mixmat"),
             publishedId: undefined,
             publishedAt: undefined,
@@ -315,7 +337,7 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
             name,
             createdAt: now,
             updatedAt: now,
-        } as MixMaterial);
+        } as MixMaterial));
     }
 
     if (materials.length === 0) {
@@ -357,7 +379,7 @@ export async function exportMixRecipeFile(recipe: MixRecipe): Promise<void> {
         .map((id) => getMixMaterial(id))
         .filter((m): m is MixMaterial => Boolean(m) && !isMixBuiltinId(m!.id))
         // 云端关联是导出者自己的，不随文件走；imported 由导入端按来源重新打
-        .map(({ publishedId: _p, publishedAt: _a, imported: _i, ...rest }) => rest as MixMaterial);
+        .map(({ publishedId: _p, publishedAt: _a, imported: _i, ...rest }) => stripMixWorldbookLink(rest as MixMaterial));
     const { publishedId: _p, publishedAt: _a, imported: _i, ...cleanRecipe } = recipe;
     const payload: MixRecipeTransferFile = { mark: RECIPE_FILE_MARK, version: FILE_VERSION, recipe: cleanRecipe as MixRecipe, materials };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -403,7 +425,7 @@ export function parseMixRecipeFile(text: string): { recipe: MixRecipe; materials
         if (!isMixKind(m.kind)) continue;
         if (typeof m.id !== "string" || !m.id.trim()) continue;
         if (typeof m.name !== "string" || !m.name.trim()) continue;
-        materials.push(m as unknown as MixMaterial);
+        materials.push(withMixDefaultWhen(m) as unknown as MixMaterial);
     }
     const id = typeof rawRecipe.id === "string" && rawRecipe.id.trim() ? rawRecipe.id : createMixId("mixrec");
     const now = Date.now();
@@ -446,7 +468,7 @@ export function importMixRecipePack(pack: { recipe: MixRecipe; materials: MixMat
             kept += 1;
             continue;
         }
-        saveMixMaterial({ ...material, imported: true, author: signed || material.author });
+        saveMixMaterial(withKeptMixCover({ ...material, imported: true, author: signed || material.author }));
     }
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(MIX_CABINET_UPDATED_EVENT));
     const keptNote = kept > 0 ? `（其中 ${kept} 味柜里已有你自己的原件，直接沿用）` : "";

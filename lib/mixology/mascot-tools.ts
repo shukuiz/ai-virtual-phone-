@@ -25,6 +25,7 @@ import {
     normalizeMixConnectorNames,
     normalizeMixDialogueButton,
     MIX_CONNECTOR_NAME_RE,
+    mixEntryFor,
 } from "./types";
 import {
     MIX_CABINET_UPDATED_EVENT,
@@ -119,7 +120,7 @@ function findMaterial(args: Record<string, unknown>): { ok?: MixMaterial; err?: 
 function describeMaterial(material: MixMaterial): string {
     const lines: string[] = [];
     lines.push(`[${material.id}] ${MIX_KIND_LABELS[material.kind]}「${material.name}」（${originOf(material)}）`);
-    if (material.hook) lines.push(`一句话介绍：${material.hook}`);
+    if (material.hook) lines.push(`简介：${material.hook}`);
     if (material.tags?.length) lines.push(`标签：${material.tags.join("、")}`);
     const field = (label: string, value: string | undefined) => {
         if (value?.trim()) lines.push(`【${label}】\n${value}`);
@@ -183,7 +184,7 @@ export function mixToolReadMaterial(args: Record<string, unknown>): ToolResult {
     if (isSealed(r.ok)) {
         return {
             name: NAME, success: true,
-            data: `[${r.ok.id}] 角色卡「${r.ok.name}」是从酒材页入柜的他人作品，正文封存（与酒柜界面同规矩），不可读取或修改。${r.ok.hook ? `\n一句话介绍：${r.ok.hook}` : ""}`,
+            data: `[${r.ok.id}] 角色卡「${r.ok.name}」是从酒材页入柜的他人作品，正文封存（与酒柜界面同规矩），不可读取或修改。${r.ok.hook ? `\n简介：${r.ok.hook}` : ""}`,
         };
     }
     return { name: NAME, success: true, data: describeMaterial(r.ok) };
@@ -591,11 +592,12 @@ export function mixToolSaveRecipe(args: Record<string, unknown>): ToolResult {
         if (SINGLE_KINDS.includes(kind) && entries.length >= 1) {
             return { name: NAME, success: false, error: `${MIX_KIND_LABELS[kind]}槽位只放 1 件。` };
         }
-        const entry: MixSlotEntry = { materialId: material.id };
+        // 没另写生效条件时，用材料自己写好的默认条件（单件格不挂条件）
+        const entry: MixSlotEntry = SINGLE_KINDS.includes(kind) ? { materialId: material.id } : mixEntryFor(material);
         if (record?.when !== undefined && !SINGLE_KINDS.includes(kind)) {
             const when = normalizePartCondition(record.when);
             if (!when) {
-                return { name: NAME, success: false, error: `第 ${i + 1} 个槽位的生效条件不合法。支持：{"type":"turn","after":N} / {"type":"var","name":"…","op":">=","value":"…"} / {"type":"keyword","words":["…"],"within":N} / {"type":"chance","percent":N}。` };
+                return { name: NAME, success: false, error: `第 ${i + 1} 个槽位的生效条件不合法。支持：{"type":"turn","after":N} / {"type":"var","name":"…","op":">=","value":"…"} / {"type":"keyword","words":["…"],"within":N} / {"type":"chance","percent":N} / {"type":"shortcut","label":"…"}。` };
             }
             entry.when = when as MixCondition;
         }

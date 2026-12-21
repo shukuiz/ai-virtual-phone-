@@ -2,15 +2,20 @@
 // 独家特调 · 对局运行时：开局、出杯（生成回复）、重说、继续。
 //
 // 特调不走聊天预设/正则管线——一杯特调自带全部提示词，正文协议由 App 自有解析器处理。
-// API 走全局默认接口配置（与角色绑定无关，特调对局是独立世界）。
+// API 默认走「独家特调 API」，没配就走全局默认接口（与角色绑定无关，特调对局是独立世界）；某一局单独选了就用那一局的。
 
 import { ChatEngineError, sendLLMRequest, sendLLMStreamRequest } from "../chat-engine";
 import { collectPresetInstructions, type LLMMessage, type PresetInstructionBlocks } from "../llm-prompt-assembler";
-import { loadApiConfigs, loadBindingConfig, loadPresets } from "../settings-storage";
+import { loadApiConfigs, loadBindingConfig, loadPresets, saveBindingConfig } from "../settings-storage";
 import type { ApiConfig, PresetConfig } from "../settings-types";
 import type { MixHookSection } from "./mechanism-protocol";
-import { assembleMixPrompt, MIX_DEFAULT_USER_NAME, MIX_ENCORE_CLOSE, MIX_ENCORE_OPEN, MIX_TICKET_CLOSE, MIX_TICKET_OPEN, mixNamedOpen, type MixAssembledPrompt } from "./assembler";
+import { applyMixMacros, assembleMixPrompt, MIX_DEFAULT_USER_NAME, MIX_ENCORE_CLOSE, MIX_ENCORE_OPEN, MIX_TICKET_CLOSE, MIX_TICKET_OPEN, mixNamedOpen, type MixAssembledPrompt } from "./assembler";
 import { applyMixFilterRules, extractMixBlocks, type MixExtractedBlock } from "./prose";
+import { buildMixLongMemory, maybeSummarizeMixMemory, resolveMixMemoryConfig, resolveMixMemoryPrompt } from "./memory";
+import { buildMixRecap, replaceMixSummary } from "./summary";
+import { splitMixThink, splitMixThinkStreaming } from "./think";
+import { loadMixFloatPresetOn, loadMixSummaryDefault, loadMixSummaryRounds } from "./prefs";
+import { applyMixGenParams } from "./gen-params";
 import {
     getMixMaterial,
     getMixSession,
@@ -19,6 +24,8 @@ import {
 } from "./storage";
 import {
     createMixId,
+    MIX_OPENING_GENERATE,
+    MIX_OPENING_NONE,
     mixSlotEntries,
     mixSlotFirstId,
     mixTurnEncoreBlocks,
@@ -50,11 +57,27 @@ import { disposeMixTrusted, runMixTrustedHook } from "./trusted-runtime";
 export const MIX_PROMPT_APP_ID = "mixology";
 const MIX_PROMPT_TAGS = ["mixology"];
 
-/** 对局用的 API 配置：全局默认接口 */
-export function resolveMixApiConfig(): ApiConfig | null {
-    const binding = loadBindingConfig();
+/** 「独家特调 API」：设置 → 绑定里那一格，独家特调自己的「设置」里改的也是它。没选、或选的被删了就是 null */
+export function loadMixDefaultApi(): ApiConfig | null {
+    const id = loadBindingConfig().mixologyApiConfigId;
+    return id ? loadApiConfigs().find((c) => c.id === id) ?? null : null;
+}
+
+/** 传 undefined 就是不单独配，跟全局默认走 */
+export function saveMixDefaultApi(id: string | undefined): void {
+    saveBindingConfig({ ...loadBindingConfig(), mixologyApiConfigId: id || undefined });
+}
+
+/** 对局用的 API 配置：这一局单独选的 → 独家特调 API → 全局默认接口 → 第一条 */
+export function resolveMixApiConfig(session?: Pick<MixSession, "apiConfigId"> | null): ApiConfig | null {
     const configs = loadApiConfigs();
-    const id = binding.globalDefaults.apiConfigId;
+    if (session?.apiConfigId) {
+        const own = configs.find((c) => c.id === session.apiConfigId);
+        if (own) return own;
+    }
+    const mixDefault = loadMixDefaultApi();
+    if (mixDefault) return mixDefault;
+    const id = loadBindingConfig().globalDefaults.apiConfigId;
     if (id) {
         const found = configs.find((c) => c.id === id);
         if (found) return found;
@@ -63,8 +86,11 @@ export function resolveMixApiConfig(): ApiConfig | null {
 }
 
 /**
- * 对局用的预设：全局默认预设（和接口一样只认全局默认）。
- * 只带预设自己写的指令条目和生成参数；人设、世界书、记忆这些标记条目不带——特调有自己的角色卡和材料。
+ * 对局用的预设：全局默认预设。
+ * 生成参数（温度、长度这些）默认用它的，独家特调「设置」里打开「独立预设参数」就换成自己那套
+ *（见 applyMixGenParams，只在发请求时套一份副本，不写回预设）；它自己写的指令条目只有在独家特调「设置」里打开
+ * 「Float 预设」才带（默认关：方案自带整套提示词，两套叠在一起容易打架）。
+ * 人设、世界书、记忆这些标记条目从来不带——特调有自己的角色卡和材料。
  */
 export function resolveMixPreset(): PresetConfig | null {
     const id = loadBindingConfig().globalDefaults.presetId;
@@ -176,6 +202,16 @@ export function limitMixTurns(turns: MixTurn[], limit: number | undefined): MixT
     return turns;
 }
 
+/**
+ * 这一局现在发给模型的最近剧情。short = 短期记忆里的那些轮，更早的什么都不发（靠长期记忆）；
+ * raw = 其中发原文的最近几轮（回传原文），short 里剩下的开着剧情摘要就发摘要。
+ */
+export function mixShortTerm(session: MixSession): { short: MixTurn[]; raw: MixTurn[] } {
+    const { shortOn, shortRounds } = resolveMixMemoryConfig(session.id);
+    const short = limitMixTurns(session.turns, shortOn ? shortRounds : undefined);
+    return { short, raw: limitMixTurns(short, session.historyLimit) };
+}
+
 function buildMixMessages(
     session: MixSession,
     assembled: MixAssembledPrompt,
@@ -189,7 +225,18 @@ function buildMixMessages(
         ...(preset?.before ?? []),
         { role: "system", content: assembled.system, _debugMeta: { marker: "mixology_system" } },
     ];
-    const turns = limitMixTurns(session.turns, session.historyLimit);
+    const { short, raw: turns } = mixShortTerm(session);
+    // 长期记忆（每几轮总结一条）在前，剧情摘要（回传窗口之外的轮只发摘要，合成一条前情提要）在后，接在系统提示词后面
+    // 两样都可能是手写的，{{char}}/{{user}} 照系统提示词的规矩换成名字
+    const recap = session.summaryMemory ? buildMixRecap(session.turns, turns, short) : "";
+    for (const [marker, content] of [["mixology_long_memory", buildMixLongMemory(session)], ["mixology_recap", recap]] as const) {
+        if (!content) continue;
+        messages.push({
+            role: "system",
+            content: applyMixMacros(content, session.charName, session.userName || MIX_DEFAULT_USER_NAME, session.state),
+            _debugMeta: { marker },
+        });
+    }
     let lastAssistantIdx = -1;
     for (let i = turns.length - 1; i >= 0; i -= 1) {
         if (turns[i].role === "assistant") { lastAssistantIdx = i; break; }
@@ -201,6 +248,15 @@ function buildMixMessages(
     for (const [i, turn] of turns.entries()) {
         const isLast = i === lastAssistantIdx;
         messages.push(...atDepth(turns.length - i));
+        // 系统指令：原位发一条 system，单独成条不和前后合并；{{char}}/{{user}} 照常换成名字
+        if (turn.role === "system") {
+            messages.push({
+                role: "system",
+                content: applyMixMacros(turn.text, session.charName, session.userName || MIX_DEFAULT_USER_NAME, session.state),
+                _debugMeta: { marker: "mixology_instruction", _fromHistory: true, _standalone: true },
+            });
+            continue;
+        }
         messages.push({
             role: turn.role,
             // 机括落杯前改写过最近一条 assistant：发给模型的整条换成它给的（只改请求，不落库）
@@ -216,6 +272,14 @@ function buildMixMessages(
             role: "system",
             content: assembled.postHistory,
             _debugMeta: { marker: "mixology_strength" },
+        });
+    }
+    // 剧情摘要的书写要求放在苦精后面：紧挨着生成，每轮都不容易漏。设置 / 本局记忆里剧情摘要下面那段提示词就是这个
+    if (session.summaryMemory) {
+        messages.push({
+            role: "system",
+            content: applyMixMacros(resolveMixMemoryPrompt("short", session.id), session.charName, session.userName || MIX_DEFAULT_USER_NAME, session.state),
+            _debugMeta: { marker: "mixology_summary_rule" },
         });
     }
     // 预设里排在聊天记录后面的条目（破限之类）放在苦精之后，和酒馆里破限压在最后一样
@@ -257,6 +321,9 @@ export function startMixSession(
         openingIndex,
         turns: [],
         state: initialMixState(ticketMats),
+        // 设置里「自动摘要」：开局就打开剧情摘要，并按设置里选的轮数回传原文（更早的只发摘要）；
+        // 只管开局这一下，之后在「本局记忆」里照常开关、照常调轮数
+        ...(loadMixSummaryDefault() ? { summaryMemory: true, historyLimit: loadMixSummaryRounds() } : {}),
         createdAt: Date.now(),
         updatedAt: Date.now(),
     };
@@ -326,7 +393,12 @@ export async function runMixSessionEnd(sessionId: string): Promise<void> {
 export type MixReplyResult = {
     session: MixSession;
     turn: MixTurn;
+    /** 写到一半超时或断线了、只存下了写出来的那段：这是当时的报错，对局里在这条下面标「没写完」 */
+    cutOff?: string;
 };
+
+/** 独家特调的流式超时：这么久一个字都没来才算超时（还在往外写就一直等） */
+const MIX_STREAM_IDLE_TIMEOUT_MS = 600_000;
 
 /**
  * 跑一轮机括钩子。机括这一格是累加型——条件命中的几件按顺序依次跑，
@@ -502,22 +574,34 @@ function buildFeedResolver(session: MixSession, tickets: MixTicketMaterial[], en
     return (kind, materialId) => (materialId ? byId.get(materialId) ?? "latest" : fallback[kind]);
 }
 
+/** 流式回调：正文一段一段来；kind 是 "think" 的那几段是思维链（接口单独回传的 reasoning） */
+export type MixDeltaHandler = (text: string, kind?: "think") => void;
+
 /**
  * 一次生成。给了 onDelta 就走流式：模型吐一段就回调一段，界面能边写边看。
  * 流式只影响"过程怎么看"，落库、拆块、滤网、机括都还是拿到完整正文之后才做——
  * 半个状态栏块、写了一半的标记行都不该被当成结果。
  */
+/** 按了「停止输出」的那几次请求：写到哪留到哪。退出对局时顺手掐断的不在里面，照旧一个字不存 */
+const mixKeepPartial = new WeakSet<AbortSignal>();
+
+/** 停止输出：掐断请求，但已经写出来的那段照常存成这一轮的回复 */
+export function stopMixKeepingPartial(controller: AbortController): void {
+    mixKeepPartial.add(controller.signal);
+    controller.abort();
+}
+
 async function runMixGeneration(
     session: MixSession,
     nudge: string | undefined,
     signal?: AbortSignal,
     skipBeforeSend = false,
-    onDelta?: (text: string) => void,
+    onDelta?: MixDeltaHandler,
     roster?: MixMechanismMaterial[],
     sections?: MixHookSection[],
     lastReply?: string,
 ): Promise<MixReplyResult> {
-    const apiConfig = resolveMixApiConfig();
+    const apiConfig = resolveMixApiConfig(session);
     if (!apiConfig) {
         throw new ChatEngineError("还没有配置 API 接口，请先到设置里添加。");
     }
@@ -545,7 +629,7 @@ async function runMixGeneration(
     const { prompt: assembled, tickets, encores, active } = assembleFromSession(working, hookSections);
     const meta = { characterName: working.charName, userName: working.userName || MIX_DEFAULT_USER_NAME };
     const preset = resolveMixPreset();
-    const presetBlocks = preset
+    const presetBlocks = preset && loadMixFloatPresetOn()
         ? collectPresetInstructions(preset, {
             activeTags: MIX_PROMPT_TAGS,
             charName: meta.characterName,
@@ -554,27 +638,59 @@ async function runMixGeneration(
             lastCharMessage: [...working.turns].reverse().find((t) => t.role === "assistant")?.text,
         })
         : undefined;
+    // 发请求用的这份：独家特调单独调过参数就套上，外面的预设不动
+    const callPreset = applyMixGenParams(preset);
     const messages = buildMixMessages(working, assembled, combinedNudge, buildFeedResolver(working, tickets, encores), hookLastReply, presetBlocks);
     // skipTimestampStrip：特调是"所见即模型所写"，不走聊天那套幻觉时间戳剥离——
     // 那个剥离器在流式时会扣住尾部 64 字等括号闭合，机括的末尾标记行会整行压在里面不出来
     const llmOptions = { appId: MIX_PROMPT_APP_ID, appTags: MIX_PROMPT_TAGS, skipOutputRegex: true, skipTimestampStrip: true, signal };
+    const streamOptions = { ...llmOptions, idleTimeoutMs: MIX_STREAM_IDLE_TIMEOUT_MS };
     let raw: string;
+    // 思维链：接口单独回传的 reasoning 收在这里，不进正文、不回传给模型，只给对局画折叠条
+    let reasoning = "";
+    const keepReasoning = (text: string) => { reasoning = text; };
+    // 按了停止输出、或者写到一半超时 / 断线，已经写出来一些：存下来的就是这半截
+    //（partialError 是那次掐断或报错，什么都没留下时照旧抛它；cutError 只记超时 / 断线，界面要标「没写完」）
+    let partialError: unknown = null;
+    let cutError: unknown = null;
     if (onDelta) {
         let got = false;
+        let partial = "";
         try {
-            const streamed = await sendLLMStreamRequest(apiConfig, preset, messages, [], meta, llmOptions, {
-                onDelta: (chunk) => { got = true; onDelta(chunk); },
+            const streamed = await sendLLMStreamRequest(apiConfig, callPreset, messages, [], meta, streamOptions, {
+                onDelta: (chunk) => { got = true; partial += chunk; onDelta(chunk); },
+                // 想的过程也算「来过字」：这时候再断就是真出错，别退回一次性请求再扣一遍费
+                onReasoningDelta: (chunk) => { got = true; reasoning += chunk; onDelta(chunk, "think"); },
             });
             raw = streamed.content;
         } catch (error) {
-            // 一个字都没来就报错：多半是这条接口不支持 SSE（或者中间有代理把它拆了），
-            // 退回一次性请求重试一遍；已经吐过字再断的话就是真出错了，照常抛出去
-            if (got || (error instanceof Error && signal?.aborted)) throw error;
-            raw = await sendLLMRequest(apiConfig, preset, messages, [], meta, llmOptions);
+            if (signal?.aborted && mixKeepPartial.has(signal) && partial.trim()) {
+                // 停止输出：写到哪留到哪，后面剥块、滤网、机括照常走（没写完的状态栏按截断那样兜底）
+                raw = partial.trim();
+                partialError = error;
+            } else if (!signal?.aborted && partial.trim()) {
+                // 写到一半超时或断线：已经写出来的不收回，存成这一轮，界面标「没写完」、可以接着续写。
+                // 退出对局顺手掐断的（signal 已中止）不算，照旧不存
+                raw = partial.trim();
+                partialError = error;
+                cutError = error;
+            } else {
+                // 一个字都没来就报错：多半是这条接口不支持 SSE（或者中间有代理把它拆了），
+                // 退回一次性请求重试一遍；已经吐过字再断的话就是真出错了，照常抛出去
+                if (got || (error instanceof Error && signal?.aborted)) throw error;
+                reasoning = "";
+                raw = await sendLLMRequest(apiConfig, callPreset, messages, [], meta, { ...llmOptions, onReasoning: keepReasoning });
+            }
         }
     } else {
-        raw = await sendLLMRequest(apiConfig, preset, messages, [], meta, llmOptions);
+        raw = await sendLLMRequest(apiConfig, callPreset, messages, [], meta, { ...llmOptions, onReasoning: keepReasoning });
     }
+    // 模型自己把思维链写在正文最前面（<think>…</think>）：拆出来跟接口回传的并在一起，
+    // 后面剥块、滤网、机括、存的原文都不带它
+    // 停在 <think> 还没闭合的时候：半截思维链也拆出来，别当正文存
+    const inlineThink = partialError ? splitMixThinkStreaming(raw) : splitMixThink(raw);
+    raw = inlineThink.text;
+    const think = [reasoning.trim(), inlineThink.think].filter(Boolean).join("\n\n");
     // 块对号入座：有契约的小票/尾调才是块的候选归属（纯静态小品不收块）
     const contractTickets = tickets.filter((t) => t.contract.trim());
     const contractEncores = encores.filter((e) => e.contract?.trim());
@@ -594,6 +710,8 @@ async function runMixGeneration(
     const encoreBlocks = stripped.encoreBlocks;
     const text = stripped.text;
     if (!text && !ticketBlocks.length) {
+        // 停的 / 断的时候还只想了、正文一个字没写：当没生成过，照旧什么都不存
+        if (partialError) throw partialError;
         throw new ChatEngineError("模型没有给出内容，请再试一次。");
     }
     ticketBlocks = orderMixBlocks(ticketBlocks, contractTickets);
@@ -620,6 +738,7 @@ async function runMixGeneration(
         id: createMixId("mixturn"),
         role: "assistant",
         text: finalText,
+        ...(think ? { think } : {}),
         // 真原文存档：机括改写/摘标记行之前的那份，「编辑原始输出」展示的就是它
         rawText: raw,
         // 单块字段冗余存第一块：老读取路径与跨版本数据都还认得
@@ -642,6 +761,12 @@ async function runMixGeneration(
         mechanismStorePrevTurn: turn.id,
     };
     saveMixSession(updated);
+    // 长期记忆：没总结过的满几轮了就在后台总结一条，不等它
+    void maybeSummarizeMixMemory(updated.id, apiConfig);
+    if (cutError) {
+        const cutOff = cutError instanceof Error ? cutError.message : String(cutError);
+        return { session: updated, turn, cutOff: cutOff || "生成中断了" };
+    }
     return { session: updated, turn };
 }
 
@@ -651,7 +776,9 @@ export async function generateMixReply(
     userText: string,
     signal?: AbortSignal,
     onUserTurn?: () => void,
-    onDelta?: (text: string) => void,
+    onDelta?: MixDeltaHandler,
+    /** shortcut：这句是点快捷指令发的（按钮上的字），条件为「点快捷指令」的材料这一轮才进场 */
+    options?: { shortcut?: string },
 ): Promise<MixReplyResult> {
     const current = getMixSession(sessionId);
     if (!current) throw new ChatEngineError("对局不存在。");
@@ -661,10 +788,12 @@ export async function generateMixReply(
     //（比如把「/掷骰」换成一段带随机数的指令），落库的就是改写后的版本
     const before = await runBeforeSendHooks(current, trimmed);
     const spoken = (before.text ?? trimmed).trim() || trimmed;
+    const shortcut = options?.shortcut?.trim();
     const userTurn: MixTurn = {
         id: createMixId("mixturn"),
         role: "user",
         text: spoken,
+        ...(shortcut ? { shortcut } : {}),
         createdAt: Date.now(),
     };
     const withUser: MixSession = { ...before.session, turns: [...before.session.turns, userTurn] };
@@ -757,26 +886,72 @@ function withRolledBackState(session: MixSession, turns: MixTurn[]): MixSession 
     };
 }
 
-/** 重说：丢弃最后一条 assistant 回复重新生成（开场白除外） */
-export async function rerollMixReply(sessionId: string, signal?: AbortSignal, onDelta?: (text: string) => void): Promise<MixReplyResult> {
+/** 开局选「定制开场白」时，在全部指令最后加的那一句（{{user}}/{{char}} 换成名字再发） */
+export const MIX_OPENING_PROMPT = "根据{{user}}和{{char}}人设生成一个合理的开场白。";
+
+function mixOpeningNudge(session: MixSession): string {
+    return applyMixMacros(MIX_OPENING_PROMPT, session.charName, session.userName || MIX_DEFAULT_USER_NAME, session.state);
+}
+
+/** 这一局是「定制开场白」开的，而且除了系统指令就只有 AI 写的那段开场（还能整段重写） */
+export function isMixGeneratedOpeningOnly(session: MixSession): boolean {
+    const last = session.turns[session.turns.length - 1];
+    return session.openingIndex === MIX_OPENING_GENERATE
+        && last?.role === "assistant"
+        && session.turns.slice(0, -1).every((t) => t.role === "system");
+}
+
+/**
+ * 定制开场白：和平时一样发全部指令，最后补一句 MIX_OPENING_PROMPT（不落库），写出来的就是第一条回复。
+ * 只在还没开场时能用（中间夹着的系统指令不算开场）。
+ */
+export async function generateMixOpening(sessionId: string, signal?: AbortSignal, onDelta?: MixDeltaHandler): Promise<MixReplyResult> {
+    const current = getMixSession(sessionId);
+    if (!current) throw new ChatEngineError("对局不存在。");
+    if (current.turns.some((t) => t.role !== "system")) throw new ChatEngineError("这一局已经开场了。");
+    return runMixGeneration(current, mixOpeningNudge(current), signal, false, onDelta);
+}
+
+/**
+ * 删掉开场白：它和之后的全删，对局回到空白。开场记成「不要开场白」，
+ * 免得下次进来又被换回卡上那段、或者又自动写一段。
+ */
+export function clearMixTurns(sessionId: string): MixSession {
+    const current = getMixSession(sessionId);
+    if (!current) throw new ChatEngineError("对局不存在。");
+    const updated: MixSession = {
+        ...withRolledBackState(current, []),
+        openingIndex: MIX_OPENING_NONE,
+        updatedAt: Date.now(),
+    };
+    saveMixSession(updated);
+    return updated;
+}
+
+/** 重说：丢弃最后一条 assistant 回复重新生成（开场白除外；AI 写的开场白可以，照原来那句再写一遍） */
+export async function rerollMixReply(sessionId: string, signal?: AbortSignal, onDelta?: MixDeltaHandler): Promise<MixReplyResult> {
     const current = getMixSession(sessionId);
     if (!current) throw new ChatEngineError("对局不存在。");
     const last = current.turns[current.turns.length - 1];
-    if (!last || last.role !== "assistant" || current.turns.length <= 1) {
+    const generatedOpening = isMixGeneratedOpeningOnly(current);
+    if (!last || last.role !== "assistant" || (current.turns.length <= 1 && !generatedOpening)) {
         throw new ChatEngineError("现在没有可以重说的回复。");
     }
     const trimmedSession = withRolledBackState(current, current.turns.slice(0, -1));
     saveMixSession(trimmedSession);
     const beforeLast = trimmedSession.turns[trimmedSession.turns.length - 1];
-    // 上一条也是 assistant（继续产生的），补一个不落库的推进指令避免连续 assistant 消息
-    const nudge = beforeLast?.role === "assistant"
-        ? "（请接着上文继续推进剧情，换一个写法，不要重复。）"
-        : undefined;
+    // 上一条不是玩家发言（续写出来的回复、或者一条系统指令），补一个不落库的推进指令，
+    // 免得请求停在 assistant / system 上没人开口
+    const nudge = generatedOpening
+        ? mixOpeningNudge(trimmedSession)
+        : beforeLast && beforeLast.role !== "user"
+            ? "（请接着上文继续推进剧情，换一个写法，不要重复。）"
+            : undefined;
     return runMixGeneration(trimmedSession, nudge, signal, false, onDelta);
 }
 
 /** 继续：不发言，让角色接着写（推进指令不落库） */
-export async function continueMix(sessionId: string, signal?: AbortSignal, onDelta?: (text: string) => void): Promise<MixReplyResult> {
+export async function continueMix(sessionId: string, signal?: AbortSignal, onDelta?: MixDeltaHandler): Promise<MixReplyResult> {
     const current = getMixSession(sessionId);
     if (!current) throw new ChatEngineError("对局不存在。");
     return runMixGeneration(current, "（请接着上文继续推进剧情，直接续写，不要重复已写过的内容。）", signal, false, onDelta);
@@ -794,6 +969,8 @@ export async function continueMix(sessionId: string, signal?: AbortSignal, onDel
 export function refreshMixOpening(sessionId: string): { session: MixSession; changed: boolean } | null {
     const current = getMixSession(sessionId);
     if (!current) return null;
+    // 开局选的是定制开场白 / 不要开场白（或者开场白删掉了）：第一条不是卡上的开场，别拿卡上的换掉它
+    if (current.openingIndex < 0) return { session: current, changed: false };
     const onlyOpening = current.turns.length === 1 && current.turns[0].role === "assistant";
     if (!onlyOpening) return { session: current, changed: false };
     let fresh: string;
@@ -923,8 +1100,29 @@ export function editMixTurn(sessionId: string, turnId: string, newText: string):
     // 把这一轮连同后面每一轮按原文重画一遍（"换掉这一笔，后面的笔重画"）。
     // 重画不了（后面有更新前的老轮次没存原文，或这一轮之前没留快照）才截掉：
     // 它们的记住的值与机括存储都是从这一轮累积算出来的，重算不了就只能作废。
-    const later = canReplayMixFrom(current, idx) ? current.turns.slice(idx + 1) : [];
+    // 系统指令只改它自己：它不影响记住的值和机括，后面的一条不动
+    const later = current.turns[idx].role === "system" || canReplayMixFrom(current, idx) ? current.turns.slice(idx + 1) : [];
     const updated = withRolledBackState(current, [...kept, edited, ...later]);
+    saveMixSession(updated);
+    return updated;
+}
+
+/**
+ * 只改某一轮的剧情摘要（摘要列表里手改）：换掉正文与原始输出里的那段 <summary>，
+ * 别的一概不动——不重跑滤网、机括、状态栏，也不碰后面的轮。
+ */
+export function setMixTurnSummary(sessionId: string, turnId: string, summary: string): MixSession {
+    const current = getMixSession(sessionId);
+    if (!current) throw new ChatEngineError("对局不存在。");
+    const idx = current.turns.findIndex((t) => t.id === turnId && t.role === "assistant");
+    if (idx < 0) throw new ChatEngineError("消息不存在。");
+    const turn = current.turns[idx];
+    const edited: MixTurn = {
+        ...turn,
+        text: replaceMixSummary(turn.text, summary),
+        ...(turn.rawText !== undefined ? { rawText: replaceMixSummary(turn.rawText, summary) } : {}),
+    };
+    const updated: MixSession = { ...current, turns: current.turns.map((t, i) => (i === idx ? edited : t)) };
     saveMixSession(updated);
     return updated;
 }
@@ -1094,10 +1292,34 @@ export async function runMixEditSync(sessionId: string, turnId: string): Promise
 }
 
 /** 对当前历史直接生成回复（编辑玩家发言后的重新生成） */
-export async function regenerateMixTail(sessionId: string, signal?: AbortSignal, onDelta?: (text: string) => void): Promise<MixReplyResult> {
+export async function regenerateMixTail(sessionId: string, signal?: AbortSignal, onDelta?: MixDeltaHandler): Promise<MixReplyResult> {
     const current = getMixSession(sessionId);
     if (!current) throw new ChatEngineError("对局不存在。");
     return runMixGeneration(current, undefined, signal, false, onDelta);
+}
+
+/** 发一条系统指令：只落库、不生成，等下一次开口（或续写）时随历史一起发给模型 */
+export function addMixInstruction(sessionId: string, text: string): MixSession {
+    const current = getMixSession(sessionId);
+    if (!current) throw new ChatEngineError("对局不存在。");
+    const trimmed = text.trim();
+    if (!trimmed) throw new ChatEngineError("指令不能为空。");
+    const updated: MixSession = {
+        ...current,
+        turns: [...current.turns, { id: createMixId("mixturn"), role: "system", text: trimmed, createdAt: Date.now() }],
+    };
+    saveMixSession(updated);
+    return updated;
+}
+
+/** 删一条系统指令：只删它自己（它不带记住的值和机括存档，抽掉不影响前后） */
+export function deleteMixInstruction(sessionId: string, turnId: string): MixSession {
+    const current = getMixSession(sessionId);
+    if (!current) throw new ChatEngineError("对局不存在。");
+    if (!current.turns.some((t) => t.id === turnId && t.role === "system")) throw new ChatEngineError("消息不存在。");
+    const updated: MixSession = { ...current, turns: current.turns.filter((t) => t.id !== turnId) };
+    saveMixSession(updated);
+    return updated;
 }
 
 /** 撤回最后一轮：删掉最后一条玩家发言及其后的全部回复 */
