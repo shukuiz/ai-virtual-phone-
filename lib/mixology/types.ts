@@ -168,6 +168,14 @@ export type MixMaterialMeta = {
      * 能拿来开局，但站内不展示正文、不能编辑、不能导出、不能二次发布。
      */
     imported?: boolean;
+    /** 封面是玩家自己在本地配的（导入的角色卡也能配）：再次导入/入柜同一件时保留这张 */
+    localCover?: boolean;
+    /**
+     * 默认生效条件：这件材料放进配方某一格时，那一条先带上它（JSON 里写好，
+     * 比如只在点了快捷指令、或聊到某个词时才进提示词的尾调）。放进去以后在格子里随便改，
+     * 改的是配方里那一条，材料本身不动。原版 Float 不认这个字段，导入时原样留着不用，不影响开局。
+     */
+    defaultWhen?: MixCondition;
     createdAt: number;
     updatedAt: number;
 };
@@ -243,10 +251,25 @@ export const MIX_SECTION_TITLE_DEFAULTS: Record<MixSectionTitleKey, string> = {
     checklist: "输出格式检查",
 };
 
+/**
+ * 跟着世界书更新的关联：从设置里某本世界书挑的几条条目。
+ * 有它时正文（小票是输出契约）每次读酒柜都按世界书里这几条现拼（lib/mixology/library-import）；
+ * 书删了或条目一条都找不到，就用存着的那份正文。只在本机有意义：上架、导出都剥掉。
+ */
+export type MixWorldbookLink = {
+    bookId: string;
+    /** 挑的时候那本书的名字：书被删了也能告诉玩家原来连的是哪本 */
+    bookName: string;
+    /** 挑中的条目 uid；拼的时候按世界书里的顺序 */
+    entryUids: string[];
+};
+
 /** 纯文本类材料：序言 / 基底 / 风味 / 杯型 / 苦精 */
 export type MixTextMaterial = MixMaterialMeta & {
     kind: "preface" | "base" | "flavor" | "glass" | "strength" | "checklist";
     content: string;
+    /** 跟着世界书更新（基底 / 风味 / 杯型 / 苦精） */
+    worldbookLink?: MixWorldbookLink;
     /** 仅序言使用：自定义各分段标题（可用 {{char}}/{{user}} 宏），让整份提示词
      *  的措辞跟上序言定下的基调。缺省/留空的键用默认标题；交叉引用（如输出
      *  格式检查里提到的段名）会跟着换。 */
@@ -277,6 +300,8 @@ export type MixTicketMaterial = MixMaterialMeta & {
     kind: "ticket";
     /** 告诉 AI 每轮在 [小票] 壳内输出什么 */
     contract: string;
+    /** 输出契约跟着世界书更新 */
+    worldbookLink?: MixWorldbookLink;
     /** 完整 HTML（可含 JS），数据经 window.TICKET_RAW / {{RAW}} 注入 */
     renderHtml: string;
     /** 编辑器预览用示例数据 */
@@ -329,6 +354,8 @@ export type MixFilterRule = {
      * context = 进上下文：回复拆完块后清洗一遍再入库，历史发回模型的是洗过的，只对新回复生效。
      */
     mode: "display" | "context";
+    /** g 以外要带的标志（i / s / m / u），从 Float 正则导入时带过来；没有就只用 g */
+    flags?: string;
 };
 
 /** 滤网：对 AI 正文做正则清洗（拆完状态栏/小剧场块之后才执行，不碰块数据，不进提示词） */
@@ -658,7 +685,13 @@ export type MixCondition =
     /** 最近 within 轮里提到过其中任一个词（默认只看最近 1 轮） */
     | { type: "keyword"; words: string[]; within?: number }
     /** 随机 percent% 的轮次生效 */
-    | { type: "chance"; percent: number };
+    | { type: "chance"; percent: number }
+    /**
+     * 点快捷指令「label」发出的那一轮生效：气泡上只有按钮上的字，
+     * 这件材料（比如写着整套微博模板的尾调）只跟着这一轮进提示词。
+     * 方案里所有这种条件的 label 去重后，就是对局里能点的快捷指令。
+     */
+    | { type: "shortcut"; label: string };
 
 /** 配方里的一条材料：材料 id + 生效条件 */
 export type MixSlotEntry = {
@@ -680,6 +713,20 @@ export function mixSlotEntries(slots: MixSlotsRaw | undefined, kind: MixMaterial
     if (typeof raw === "string") return [{ materialId: raw }];
     return raw.filter((entry) => entry && typeof entry.materialId === "string" && entry.materialId);
 }
+
+/**
+ * 新放进一格的那一条：材料自己写了默认生效条件就带上（没写就是一直出现）。
+ * 角色卡、面具、序言这三格不挂条件（配方页那边也不收），默认条件在这里不生效。
+ */
+export function mixEntryFor(material: Pick<MixMaterialMeta, "id" | "kind" | "defaultWhen">): MixSlotEntry {
+    if (material.defaultWhen && !MIX_UNCONDITIONED_KINDS.includes(material.kind)) {
+        return { materialId: material.id, when: material.defaultWhen };
+    }
+    return { materialId: material.id };
+}
+
+/** 不挂生效条件的格（与 hall-parts 的 SINGLE_PART_KINDS 同一份名单） */
+export const MIX_UNCONDITIONED_KINDS: readonly MixMaterialKind[] = ["character", "persona", "preface"];
 
 /** 一格里第一件材料的 id（角色卡、面具这种单件格用） */
 export function mixSlotFirstId(slots: MixSlotsRaw | undefined, kind: MixMaterialKind): string | undefined {
@@ -728,9 +775,20 @@ export type MixTurnBlock = {
 /** 对局消息 */
 export type MixTurn = {
     id: string;
-    role: "user" | "assistant";
+    /**
+     * system = 系统指令：玩家写给模型的话，不算玩家说的（对局里画成一张卡）。
+     * 发出去只落库、不生成，留在原位作为一条 system 消息回传；不算一轮，也不进判条件的现场。
+     */
+    role: "user" | "assistant" | "system";
+    /** 点快捷指令发出的那一句（user 侧）：按钮上的字。生效条件「点快捷指令」认的就是它，重说这一轮也还认 */
+    shortcut?: string;
     /** 正文（assistant 侧已剥离小票块） */
     text: string;
+    /**
+     * 思维链（assistant 侧）：接口单独回传的 reasoning，或模型写在正文最前面的 <think> 块。
+     * 只给玩家看（对局里画成折叠条），不进正文、不回传给模型；老数据和不出思维链的模型没有这个字段。
+     */
+    think?: string;
     /**
      * 这一轮的原始输出（assistant 侧）：进剥离/滤网/机括之前的完整原文，
      * 含机括标记行与被滤网洗掉的字。
@@ -788,9 +846,16 @@ export type MixSession = {
     recipe: MixRecipe;
     /** 角色名快照（列表展示用，酒柜里的卡被删也不受影响） */
     charName: string;
+    /** 玩家自己写的备注：对局列表上替代「角色 · 特调名」那行，空就照旧 */
+    note?: string;
+    /** 这一局单独用的 API（接口配置 id）：不设 / 那条被删了就跟全局默认走，不改全局 */
+    apiConfigId?: string;
     /** 用户的名字（{{user}}），空则用默认 */
     userName?: string;
-    /** 选用的开场索引 */
+    /**
+     * 选用的开场：卡上第几段（只数非空的那几段）。负数是开局选的内置两项：
+     * MIX_OPENING_GENERATE = 定制开场白（让 AI 现写一段），MIX_OPENING_NONE = 不要开场白（删掉开场白之后也记成它）
+     */
     openingIndex: number;
     turns: MixTurn[];
     /** 当前记住的值（小票里勾了「记住」的项，每轮更新） */
@@ -838,8 +903,17 @@ export type MixSession = {
      */
     historyLimit?: number;
     /**
-     * 背景观感微调（对局页右上角亮度按钮）：mask = 蒙版亮度 -40~100（0 为默认
-     * 三段蒙版原样，负值在蒙版外再压一层匀黑更暗，100 为完全无蒙版）；
+     * 剧情摘要（这一局自己的记忆）：打开后每轮回复末尾多写一段 <summary>，
+     * 回传窗口（historyLimit）之外的轮只把摘要合成「前情提要」发给模型，再早过了短期记忆的轮连摘要也不发。
+     * 见 summary.ts、memory.ts。
+     */
+    summaryMemory?: boolean;
+    /** 快捷指令常驻在输入栏附近（修改方案里的开关）：默认收着，在修改方案里照样能点 */
+    shortcutsPinned?: boolean;
+    /**
+     * 背景观感微调（对局页右上角亮度按钮）：mask -100~100（0 为默认三段蒙版原样，
+     * 正值往无蒙版提亮、100 为完全无蒙版；负值再盖一层背景色、-100 就只剩背景色看不到封面）。
+     * 界面上的「背景透明」滑块是它取反：往右封面越淡。老局存的 -40~100 照旧是原来的样子；
      * blur = 封面模糊 0~20px。按局保存——不同封面的明暗各不相同，各局各调。
      */
     bgTune?: { mask: number; blur: number };
@@ -879,3 +953,8 @@ export function mixCloudState(item: { publishedId?: string; publishedAt?: number
 export function createMixId(prefix: string): string {
     return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
+
+/** 开局选「不要开场白」：对局空着进去，你直接发第一句 */
+export const MIX_OPENING_NONE = -1;
+/** 开局选「定制开场白」：进对局后照常发全部指令，最后加一句让模型按两边人设写开场 */
+export const MIX_OPENING_GENERATE = -2;

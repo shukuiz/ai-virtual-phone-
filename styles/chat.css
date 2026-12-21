@@ -722,6 +722,181 @@
   transform: scale(0.96);
 }
 
+/* 番外界面：输入框左边的「模板」，样子跟着输入框走 */
+.chat-fanwai-template-open {
+  height: 34px;
+  padding: 0 12px;
+  border: 0.5px solid var(--c-input-border);
+  border-radius: 17px;
+  color: var(--c-text-title);
+  background: color-mix(in srgb, var(--c-card) 60%, transparent);
+  font-size: calc(13px*var(--app-text-scale,1));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chat-fanwai-template-open:active {
+  transform: scale(0.96);
+}
+/* 番外界面没有表情、加号这些：「模板」、输入框、发送键排成一行，都垂直居中 */
+.chat-input-bar[data-fanwai] {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+}
+.chat-input-bar[data-fanwai] > * {
+  flex: 0 0 100%;
+}
+.chat-input-bar[data-fanwai] > .chat-fanwai-template-open {
+  flex: 0 0 auto;
+}
+.chat-input-bar[data-fanwai] > .chat-input-textarea {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.chat-input-bar[data-fanwai] > .chat-input-actions {
+  flex: 0 0 auto;
+  align-self: center;
+  align-items: center;
+  padding: 0;
+}
+
+/* 番外模板（底部面板） */
+.chat-fanwai-template {
+  max-width: 560px;
+  margin: 0 auto;
+}
+.chat-fanwai-template-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 52px 6px;
+}
+.chat-fanwai-template-title {
+  color: var(--c-text-title);
+  font-size: calc(16px*var(--app-text-scale,1));
+  font-weight: 600;
+}
+.chat-fanwai-template-close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  color: var(--c-icon);
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.chat-fanwai-template-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.chat-fanwai-template-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.chat-fanwai-template-field .ui-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.chat-fanwai-template-field textarea.ui-input {
+  resize: none;
+  line-height: 1.6;
+}
+.chat-fanwai-template-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.chat-fanwai-template-tabs,
+.chat-fanwai-template-label-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-fanwai-template-tabs button[role="tab"] {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  color: var(--c-text);
+  background: transparent;
+  font-size: calc(13px*var(--app-text-scale,1));
+  cursor: pointer;
+}
+.chat-fanwai-template-tabs button[data-active] {
+  color: var(--c-text-title);
+  background: var(--c-input);
+  font-weight: 600;
+}
+.chat-fanwai-template-clear {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 30px;
+  padding: 0 6px;
+  border: none;
+  color: var(--c-icon);
+  background: transparent;
+  font-size: calc(12px*var(--app-text-scale,1));
+  cursor: pointer;
+}
+.chat-fanwai-template-clear:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.chat-fanwai-template-switches {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--c-card-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.chat-fanwai-template-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.chat-fanwai-template-switch + .chat-fanwai-template-switch {
+  border-top: 1px solid var(--c-card-border);
+}
+.chat-fanwai-template-switch-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--c-text-title);
+  font-size: calc(14px*var(--app-text-scale,1));
+}
+.chat-fanwai-template-switch-text small {
+  color: var(--c-text);
+  font-size: calc(12px*var(--app-text-scale,1));
+}
+.chat-fanwai-template-foot {
+  padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
+}
+.chat-fanwai-template-send {
+  width: 100%;
+}
+
 .chat-input-bar .chat-input-actions {
   display: flex;
   justify-content: center;
@@ -1395,6 +1570,11 @@
 .chat-msg-meta {
   display: none;
 }
+/* 一串消息从灰字（「你回应了…」）开始时，放在灰字后面那条消息上的{{user}}思维链图标：
+   主题显示了 .chat-msg-meta 也默认看不见，要用的主题自己打开 */
+.chat-user-thought-mark-after-notice {
+  display: none;
+}
 /* 引用消息里「@被引用的人」，同样默认不显示，给美化主题用 */
 .chat-quote-preview-name {
   display: none;
@@ -1435,6 +1615,116 @@
 }
 .chat-role-badge-owner { background: #f0a020; }
 .chat-role-badge-admin { background: #4f9cf0; }
+
+/* ── 双 user 群：现在发言的身份在右边，别的身份画在左边，跟角色一样（头像在左、名字、白气泡）──
+   [data-identity] 是身份 id，[data-user-side="left"] 只在不是现在发言的身份那几条上 */
+.chat-msg-wrapper[data-user-side="left"] { justify-content: flex-start; }
+.chat-msg-wrapper[data-user-side="left"] > .chat-msg-avatar { order: -1; }
+.chat-msg-wrapper[data-user-side="left"] .chat-bubble-role-user {
+  background: var(--c-bubble-other);
+  color: var(--c-text-title);
+}
+/* 标题下面「以 XX 发言 ▾」：和「对方正在输入」同一个位置，生成时让给输入提示 */
+.chat-speaker-switch {
+  position: absolute;
+  bottom: -14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: calc(10px*var(--app-text-scale,1));
+  line-height: 1;
+  color: var(--c-icon);
+  white-space: nowrap;
+  cursor: pointer;
+  max-width: min(100%, calc(100vw - 132px));
+}
+.chat-speaker-switch img {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.chat-speaker-switch-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-speaker-list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0 8px;
+}
+.chat-speaker-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 4px;
+  border: 0;
+  background: none;
+  color: var(--c-text-title);
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--ui-radius);
+}
+.chat-speaker-option:active { background: var(--c-input); }
+.chat-speaker-option[data-active] { color: var(--c-success); }
+.chat-speaker-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--c-input);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--c-text);
+}
+.chat-speaker-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.chat-speaker-name {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(14px*var(--app-text-scale,1));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 群设置「我在群里的身份」：现在发言的那个 */
+.chat-identity-speaking {
+  display: inline-block;
+  padding: 0 6px;
+  font-size: calc(10px*var(--app-text-scale,1));
+  line-height: 1.6;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-success) 14%, transparent);
+  color: var(--c-success);
+  white-space: nowrap;
+}
+/* 群成员管理里「我（A、B）」叠在一起的头像 */
+.chat-member-avatar-stack {
+  display: flex;
+  flex-shrink: 0;
+}
+.chat-member-avatar-stack > div + div {
+  margin-left: -10px;
+  box-shadow: 0 0 0 2px var(--c-panel);
+}
+
+/* 建群：「角色」「我的面具」两组 */
+.group-create-section-label {
+  align-self: flex-start;
+  margin-bottom: -8px;
+  font-size: calc(12px*var(--app-text-scale,1));
+  color: var(--c-icon);
+}
+.group-create-identity-list { max-height: 160px; }
 
 /* ── Media message bubble (transparent bg) ── */
 .chat-bubble-media {
@@ -3160,6 +3450,22 @@
 .chat-markdown-paragraph + .chat-markdown-paragraph {
   margin-top: 6px;
 }
+/* 公式：长的块级公式在气泡里横向滑动，别撑破气泡 */
+.chat-markdown .katex {
+  font-size: 1.05em;
+}
+
+.chat-markdown .katex-display {
+  margin: 0.4em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.chat-markdown .katex-display::-webkit-scrollbar {
+  display: none;
+}
+
 .chat-markdown-link {
   color: inherit;
   text-decoration: underline;
@@ -4285,7 +4591,8 @@
   top: 80px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 35;
+  /* 压在顶栏（z-index 46）上面：胶囊落在顶栏的范围里，不然右边的「停止」点不到 */
+  z-index: 47;
   pointer-events: none;
   padding: 6px 14px;
   border-radius: 999px;
@@ -4297,6 +4604,27 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   animation: reading-toast-in 0.35s ease-out both, reading-toast-pulse 2s ease-in-out 0.35s infinite;
+}
+/* 「正在批注中…」右边的「停止」：整条胶囊不接点击，只有这个字能点 */
+.reading-status-divider {
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  margin: 0 8px;
+  vertical-align: -1px;
+  background: currentColor;
+  opacity: 0.25;
+}
+.reading-status-stop {
+  pointer-events: auto;
+  border: 0;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  color: var(--c-danger, #d14343);
+  cursor: pointer;
 }
 @keyframes reading-toast-in {
   from { opacity: 0; transform: translateX(-50%) translateY(-10px); }
@@ -5236,6 +5564,179 @@
 .emoji-category-pill[data-active] {
   background: var(--c-page-body-bg);
   color: var(--c-text-title);
+}
+.emoji-panel-item[data-selected] {
+  background: var(--c-input);
+}
+/* ❕ ❔ 本身是白色的，白底/浅灰底上看不见：压暗 */
+.emoji-white-glyph {
+  filter: brightness(0.62) contrast(1.4);
+}
+
+/* ── 回应（贴表情）：小方框整个放在气泡下面，左边和气泡对齐 ── */
+.chat-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+  align-self: flex-start;
+  max-width: 100%;
+}
+.chat-reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--c-input);
+  font-size: calc(14px*var(--app-text-scale,1));
+  line-height: 1;
+}
+.chat-reaction-count {
+  font-size: calc(12px*var(--app-text-scale,1));
+  font-weight: 600;
+  color: var(--c-text);
+}
+/* 刚贴上：这一排从 0 撑开，小方框淡入，里面的表情晚一点弹出来 */
+.chat-reactions[data-fresh] {
+  animation: chatReactionRowIn 0.24s ease-out both;
+}
+.chat-reaction-chip[data-fresh] {
+  transform-origin: left center;
+  animation: chatReactionChipIn 0.22s ease-out both;
+}
+.chat-reaction-emoji {
+  display: inline-block;
+}
+.chat-reaction-chip[data-fresh] .chat-reaction-emoji {
+  animation: chatReactionEmojiIn 0.38s cubic-bezier(0.3, 1.4, 0.5, 1) 0.08s both;
+}
+@keyframes chatReactionRowIn {
+  from { max-height: 0; margin-top: 0; }
+  to { max-height: 60px; margin-top: 5px; }
+}
+@keyframes chatReactionChipIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.7); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes chatReactionEmojiIn {
+  from { opacity: 0; transform: scale(0.2); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-reactions[data-fresh],
+  .chat-reaction-chip[data-fresh],
+  .chat-reaction-chip[data-fresh] .chat-reaction-emoji {
+    animation: none;
+  }
+}
+/* 双击角色消息：气泡右边竖着三个快捷表情 */
+.chat-reaction-picker {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transform: translateY(-50%);
+}
+.chat-reaction-picker-btn {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+  background: var(--c-bubble-other, #fff);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.13);
+  cursor: pointer;
+  animation: chatReactionPop 0.16s ease-out both;
+}
+.chat-reaction-picker-btn:nth-child(2) { animation-delay: 0.03s; }
+.chat-reaction-picker-btn:nth-child(3) { animation-delay: 0.06s; }
+/* 已经贴了的那个：底色变浅灰（往文字色混一点，夜间主题下是变亮） */
+.chat-reaction-picker-btn[data-selected] {
+  background: #e4e4e8;
+  background: color-mix(in srgb, var(--c-bubble-other, #fff) 80%, var(--c-text, #000));
+}
+@keyframes chatReactionPop {
+  from { transform: scale(0.6); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.chat-quick-reaction-summary {
+  display: inline-flex;
+  gap: 3px;
+  font-size: calc(14px*var(--app-text-scale,1));
+}
+.chat-reaction-pool-more {
+  margin-left: 2px;
+  font-size: calc(11px*var(--app-text-scale,1));
+  color: var(--c-text);
+}
+/* TA 的回应表情：已选的一排，点一下去掉 */
+.chat-reaction-pool {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 44px;
+  align-items: center;
+  padding: 6px 8px 2px;
+}
+.chat-reaction-pool-item {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: 22px;
+  line-height: 1;
+  background: var(--c-input);
+  cursor: pointer;
+}
+.chat-reaction-pool-remove {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  line-height: 1;
+  color: #fff;
+  background: var(--c-icon);
+}
+/* 快捷回应设置：上面三个格子 */
+.quick-reaction-slots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 6px 0 4px;
+}
+.quick-reaction-slot {
+  width: 54px;
+  height: 54px;
+  border: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: 28px;
+  line-height: 1;
+  background: var(--c-bubble-other, #fff);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+}
+.quick-reaction-slot[data-active] {
+  box-shadow: 0 0 0 2px var(--c-icon-active), 0 3px 10px rgba(0, 0, 0, 0.12);
 }
 
 /* ── Call subtitle bubble (shared by voice + video) ── */
@@ -6943,7 +7444,8 @@
 
 /* ── 思维链（Claude app 风格：触发条 + 底部弹窗） ── */
 
-.chat-reasoning-trigger {
+.chat-reasoning-trigger,
+.chat-user-thought-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -6959,7 +7461,8 @@
   line-height: 1.4;
   text-align: left;
 }
-.chat-reasoning-trigger:active {
+.chat-reasoning-trigger:active,
+.chat-user-thought-trigger:active {
   opacity: 0.65;
 }
 .chat-reasoning-trigger-icon {
@@ -6974,7 +7477,44 @@
   white-space: nowrap;
 }
 
-.chat-reasoning-sheet {
+/* {{user}}思维链：展开的一行跟着输入框的样子走 */
+.chat-user-thought-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 8px;
+  padding: 8px 10px 8px 16px;
+  border: 0.5px solid var(--c-input-border);
+  border-radius: var(--ui-radius-card);
+  background: color-mix(in srgb, var(--c-card) 60%, transparent);
+}
+.chat-user-thought-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 84px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--c-text);
+  font-size: calc(14.4px*var(--app-text-scale,1));
+  line-height: 1.4;
+  scrollbar-width: none;
+}
+.chat-user-thought-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  color: var(--c-icon);
+  font-size: calc(12.5px * var(--app-text-scale, 1));
+}
+
+.chat-reasoning-sheet,
+.chat-user-thought-sheet {
   height: min(72%, 640px);
   padding: 8px 0 calc(12px + env(safe-area-inset-bottom, 0px));
 }
@@ -8048,4 +8588,74 @@
   white-space: nowrap;
   font-size: calc(10.8px*var(--app-text-scale,1));
   color: var(--reading-warm-ink, #111);
+}
+
+/* === 番外：右下角「上一轮 / 下一轮」（和剧情 App 同一个组件），bottom 由组件按输入栏高度算 === */
+.chat-round-jump {
+  position: absolute;
+  right: 12px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: opacity 0.25s ease;
+}
+.chat-round-jump[data-asleep="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.chat-round-jump-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--c-card-border, #f0f0f0) 80%, transparent);
+  background: var(--c-panel, #ffffff);
+  color: var(--c-icon, #6b7079);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 0.2s ease, transform 0.15s ease;
+}
+.chat-round-jump-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.chat-round-jump-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/* 给美化用的开关键：平时不显示。美化把它露出来，就能做成「点开才弹出上一轮 / 下一轮」的菜单
+   （点它在 .chat-round-jump 上切 data-menu-open，开着不淡出，点外面收起） */
+.chat-round-jump-menu-toggle {
+  display: none;
+}
+/* 跳到的那篇番外：指令卡外面亮一圈再淡掉（卡片自己有底色，不动底色） */
+.chat-round-flash {
+  animation: chat-round-flash 1.1s ease;
+}
+@keyframes chat-round-flash {
+  0% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-icon, #6b7079) 30%, transparent); }
+  100% { box-shadow: 0 0 0 3px transparent; }
+}
+
+/* === 发朋友圈：用哪个网名（开了「朋友圈显示网名」才出现），右边是系统下拉菜单 === */
+.compose-nickname-row {
+  cursor: default;
+}
+.compose-nickname-select {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  max-width: 160px;
+  text-align: right;
+  text-align-last: right;
+  font: inherit;
+  font-size: calc(13.5px*var(--app-text-scale,1));
+  color: var(--c-text);
+  text-overflow: ellipsis;
+  cursor: pointer;
+  outline: none;
 }
