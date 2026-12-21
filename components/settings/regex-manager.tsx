@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect, useRef, useContext, useCallback, useMemo } from "react";
-import { Plus, Trash2, Download, Database, Play, Upload, ChevronLeft, AlertCircle, Maximize2, X, Replace, Copy, Check, Folder, FolderPlus, FolderInput, Pencil, Pin, ChevronDown } from "lucide-react";
+import { Plus, Trash2, Download, Database, Play, Upload, ChevronLeft, AlertCircle, Maximize2, X, Replace, Copy, Check, Folder, FolderPlus, FolderInput, Pencil, Pin, ChevronDown, ArrowRightLeft, Ellipsis } from "lucide-react";
 import {
     loadRegexes,
     saveRegexes,
     createRegexGroup,
     parseRegexFromJson,
     UNSUPPORTED_IMPORT_FORMAT,
+    ensureSettingsStorageHydrated,
 } from "@/lib/settings-storage";
 import type { RegexConfig, RegexRule } from "@/lib/settings-types";
 import {
@@ -33,6 +34,7 @@ import type { InstalledCustomApp } from "@/lib/custom-app-types";
 import { SettingsContext } from "../phone-settings-app";
 import { BottomSheet, ConfirmDialog, ContentDialog, TextExpandModal } from "@/components/ui/modal";
 import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
+import { StickyAddEntryBar, scrollNewEntryBelowHeader } from "./add-entry-bar";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 
 function copyTextToClipboard(text: string): void {
@@ -237,6 +239,9 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
     const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
     const [moveSelection, setMoveSelection] = useState<Set<string> | null>(null);
     const [scopeSheetRuleId, setScopeSheetRuleId] = useState<string | null>(null);
+    // 左滑「移动」选目标正则组、「更多」里放替换/导出
+    const [moveRuleId, setMoveRuleId] = useState<string | null>(null);
+    const [moreRuleId, setMoreRuleId] = useState<string | null>(null);
     /** 最外层文件夹和正则组混排的顺序（长按拖出来的） */
     const [rootOrder, setRootOrder] = useState<string[]>([]);
 
@@ -267,6 +272,8 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
         };
         window.addEventListener(CUSTOM_APPS_UPDATED_EVENT, refreshCustomApps);
         window.addEventListener("settings-regexes-updated", refreshRegexes);
+        // 上次没读出来的话这里会重读，读到了上面的事件就会刷新
+        void ensureSettingsStorageHydrated();
         return () => {
             window.removeEventListener(CUSTOM_APPS_UPDATED_EVENT, refreshCustomApps);
             window.removeEventListener("settings-regexes-updated", refreshRegexes);
@@ -346,6 +353,7 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
         const scrollParent = rxContainerRef.current?.closest(".page-body");
         if (scrollParent) scrollParent.scrollTop = 0;
     }, [viewMode, activeGroupId, currentFolderId]);
+
 
     // --- Group Level Operations ---
     const addGroup = useCallback(() => {
@@ -514,23 +522,32 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
         const newRule = makeNewRule();
         updateGroup(activeGroup.id, { rules: [newRule, ...(activeGroup.rules || [])] });
         setEditingRuleId(newRule.id);
+        // 新条目在列表最上面：自动滚过去，停在顶栏下面
+        scrollNewEntryBelowHeader(rxContainerRef.current, newRule.id);
     };
 
-    const insertRuleAfter = (afterId: string) => {
+    /** 复制一条放在它下面，名字加「副本」 */
+    const duplicateRule = (rule: RegexRule) => {
         if (!activeGroup) return;
-        const newRule = makeNewRule();
+        const copy: RegexRule = { ...(JSON.parse(JSON.stringify(rule)) as RegexRule), id: `regex-rule-${Date.now()}`, scriptName: `${rule.scriptName || "未命名脚本"} 副本` };
         const rules = [...(activeGroup.rules || [])];
-        const idx = rules.findIndex(r => r.id === afterId);
-        if (idx >= 0) rules.splice(idx + 1, 0, newRule);
-        else rules.push(newRule);
+        const idx = rules.findIndex(r => r.id === rule.id);
+        rules.splice(idx < 0 ? rules.length : idx + 1, 0, copy);
         updateGroup(activeGroup.id, { rules });
-        swipe.close();
-        setEditingRuleId(newRule.id);
-        window.setTimeout(() => {
-            rxContainerRef.current
-                ?.querySelector(`[data-swipe-id="${CSS.escape(newRule.id)}"]`)
-                ?.scrollIntoView({ behavior: "smooth", block: "center" });
-        }, 80);
+    };
+
+    /** 移到别的正则组，放在那个组的最后（不抢在已有规则前面执行） */
+    const moveRuleToGroup = (ruleId: string, targetGroupId: string) => {
+        if (!activeGroup || targetGroupId === activeGroup.id) return;
+        const rule = activeGroup.rules?.find(r => r.id === ruleId);
+        if (!rule) return;
+        const now = Date.now();
+        persist(groups.map(g => {
+            if (g.id === activeGroup.id) return { ...g, rules: (g.rules || []).filter(r => r.id !== ruleId), updatedAt: now };
+            if (g.id === targetGroupId) return { ...g, rules: [...(g.rules || []), rule], updatedAt: now };
+            return g;
+        }));
+        if (editingRuleId === ruleId) setEditingRuleId(null);
     };
 
     // ── 规则级导入/导出（左滑「替换/导出」+ 底部「添加条目」菜单） ──
@@ -684,6 +701,28 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
     );
 
     if (!isLoaded) return null;
+
+    // 左滑只放常用的复制 / 移动 / 删除，替换和导出收进「更多」
+    const renderRuleSwipeActions = (rule: RegexRule) => (
+        <>
+            <button type="button" className="ui-swipe-action" data-variant="copy" onClick={() => { duplicateRule(rule); swipe.close(); }}>
+                <Copy size={18} strokeWidth={2} />
+                <span>复制</span>
+            </button>
+            <button type="button" className="ui-swipe-action" data-variant="move" onClick={() => { setMoveRuleId(rule.id); swipe.close(); }}>
+                <ArrowRightLeft size={18} strokeWidth={2} />
+                <span>移动</span>
+            </button>
+            <button type="button" className="ui-swipe-action" data-variant="more" onClick={() => { setMoreRuleId(rule.id); swipe.close(); }}>
+                <Ellipsis size={18} strokeWidth={2} />
+                <span>更多</span>
+            </button>
+            <button type="button" className="ui-swipe-action" data-variant="delete" onClick={() => { setConfirmDeleteTarget({ type: 'rule', id: rule.id }); swipe.close(); }}>
+                <Trash2 size={18} strokeWidth={2} />
+                <span>删除</span>
+            </button>
+        </>
+    );
 
     return (
         <div ref={rxContainerRef} className="flex flex-col gap-5 h-full">
@@ -994,56 +1033,7 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
                                                 controller={swipe}
                                                 id={rule.id}
                                                 disabled={isEditing}
-                                                actions={
-                                                    <>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="insert"
-                                                            onClick={() => insertRuleAfter(rule.id)}
-                                                        >
-                                                            <Plus size={18} strokeWidth={2} />
-                                                            <span>新增</span>
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="replace"
-                                                            onClick={() => {
-                                                                ruleImportModeRef.current = { mode: "replace", id: rule.id };
-                                                                ruleFileInputRef.current?.click();
-                                                                swipe.close();
-                                                            }}
-                                                        >
-                                                            <Replace size={18} strokeWidth={2} />
-                                                            <span>替换</span>
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="export"
-                                                            onClick={() => {
-                                                                exportRule(rule);
-                                                                swipe.close();
-                                                            }}
-                                                        >
-                                                            <Download size={18} strokeWidth={2} />
-                                                            <span>导出</span>
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="delete"
-                                                            onClick={() => {
-                                                                setConfirmDeleteTarget({ type: 'rule', id: rule.id });
-                                                                swipe.close();
-                                                            }}
-                                                        >
-                                                            <Trash2 size={18} strokeWidth={2} />
-                                                            <span>删除</span>
-                                                        </button>
-                                                    </>
-                                                }
+                                                actions={renderRuleSwipeActions(rule)}
                                             >
                                             <div
                                                 className="ui-entry-card"
@@ -1323,14 +1313,7 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
                                 )}
                             </div>
 
-                            <button
-                                type="button"
-                                onClick={() => setAddRuleMenuOpen(true)}
-                                className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[20px] bg-black px-4 text-xs font-bold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-95 focus:outline-none"
-                            >
-                                <Plus size={15} strokeWidth={1.8} />
-                                添加条目
-                            </button>
+                            <StickyAddEntryBar onClick={() => setAddRuleMenuOpen(true)} />
                             </div>
                         </div>
                     )}
@@ -1443,6 +1426,54 @@ export function RegexManager({ isActive = true }: { isActive?: boolean } = {}) {
                                 }}
                             >
                                 <FolderInput size={16} /> 移入{moveSelection.size > 0 ? `（${moveSelection.size}）` : ""}
+                            </button>
+                        </div>
+                    </BottomSheet>
+                );
+            })()}
+
+            {moveRuleId && activeGroup && (() => {
+                const rule = activeGroup.rules?.find(r => r.id === moveRuleId);
+                if (!rule) return null;
+                const targets = groups.filter(g => g.id !== activeGroup.id);
+                const folderName = (group: RegexConfig) => folders.find(f => f.id === group.folderId)?.name;
+                return (
+                    <BottomSheet title="移动到" onClose={() => setMoveRuleId(null)}>
+                        {targets.length === 0 ? (
+                            <div className="menu-desc text-center py-6">还没有别的正则组</div>
+                        ) : (
+                            <div className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
+                                {targets.map(group => (
+                                    <button
+                                        key={group.id}
+                                        type="button"
+                                        className="binding-sheet-option"
+                                        onClick={() => {
+                                            moveRuleToGroup(rule.id, group.id);
+                                            setMoveRuleId(null);
+                                        }}
+                                    >
+                                        <span className="binding-sheet-option-text">{group.name}</span>
+                                        <span className="binding-sheet-option-meta">{[folderName(group), `${group.rules?.length || 0} 条`].filter(Boolean).join(" · ")}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </BottomSheet>
+                );
+            })()}
+
+            {moreRuleId && activeGroup && (() => {
+                const rule = activeGroup.rules?.find(r => r.id === moreRuleId);
+                if (!rule) return null;
+                return (
+                    <BottomSheet title={rule.scriptName || "未命名脚本"} onClose={() => setMoreRuleId(null)}>
+                        <div className="flex flex-col gap-2">
+                            <button type="button" className="ui-btn ui-btn-outline w-full" onClick={() => { setMoreRuleId(null); ruleImportModeRef.current = { mode: "replace", id: rule.id }; ruleFileInputRef.current?.click(); }}>
+                                <Replace size={16} /> 用 JSON 替换
+                            </button>
+                            <button type="button" className="ui-btn ui-btn-outline w-full" onClick={() => { setMoreRuleId(null); exportRule(rule); }}>
+                                <Download size={16} /> 导出这条
                             </button>
                         </div>
                     </BottomSheet>

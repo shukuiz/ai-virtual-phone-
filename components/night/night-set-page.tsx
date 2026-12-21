@@ -17,9 +17,13 @@ import { loadBindingConfig, loadRegexes, resolveBinding } from "@/lib/settings-s
 import { getStatusRegionConfig, STATUS_REGION_SCHEME_TARGET } from "@/lib/chat-status-region";
 import { loadMascotSettings } from "@/lib/mascot-settings";
 import { loadReadingCustomCss } from "@/lib/reading-custom-css";
+import { loadMixAppCss, MIX_APP_CSS_SCHEME_TARGET } from "@/lib/mixology/app-css";
+import { loadResourceHubCss, RESOURCE_HUB_CSS_SCHEME_TARGET } from "@/lib/resource-hub-css";
 import { readThemeProfile } from "@/lib/theme-storage";
 import { CALENDAR_THEMES } from "@/lib/calendar-storage";
 import { kvGet } from "@/lib/kv-db";
+import { loadChatPlugins } from "@/lib/chat-plugin-storage";
+import { splashPoolSummary, useSplashLibrary } from "@/lib/splash-store";
 
 /**
  * css / status：跟随日间 · 存过的方案 · 单独一份（这里就能写）
@@ -44,6 +48,8 @@ type SlotRow = {
     dayRegexIds?: string[];
     /** look / theme：去哪里改这套那份（{name} 换成搭配名） */
     where?: string;
+    /** 右边那行小字自己算（这套配了的时候） */
+    valueText?: (binding: NightBinding) => string;
 };
 
 type SlotSection = { title: string; rows: SlotRow[] };
@@ -77,11 +83,26 @@ function parseIds(value: string): string[] {
 /** 一格右边那行小字：这套用的是什么 */
 function slotValueText(row: SlotRow, binding: NightBinding | undefined): string {
     if (!binding) return "跟随日间";
+    if (row.valueText) return row.valueText(binding);
     if (binding.kind === "scheme") return findScheme(binding.schemeId)?.name || "方案已删";
     if (row.kind === "regex") return regexNames(parseIds(binding.value));
     if (row.kind === "bg") return "单独一张";
     if (row.kind === "calendarTheme") return CALENDAR_THEMES.find((theme) => theme.id === binding.value)?.name || "单独一份";
     return "单独一份";
+}
+
+/** 聊天插件那格：这套单独开了几个、关了几个 */
+function pluginLookText(binding: NightBinding): string {
+    if (binding.kind !== "own") return "单独一份";
+    try {
+        const map = JSON.parse(binding.value) as Record<string, unknown>;
+        const values = Object.values(map);
+        const on = values.filter((value) => value === true).length;
+        const off = values.filter((value) => value === false).length;
+        return [on ? `开 ${on}` : "", off ? `关 ${off}` : ""].filter(Boolean).join(" · ") || "跟随日间";
+    } catch {
+        return "单独一份";
+    }
 }
 
 function buildAppSections(): SlotSection[] {
@@ -97,8 +118,18 @@ function buildAppSections(): SlotSection[] {
         { key: nightSlotKeys.calendar, label: "日历 CSS", kind: "css", schemeTarget: "calendar", dayValue: () => kvGet("calendar-custom-css") || "" },
         { key: nightSlotKeys.music, label: "音乐 CSS", kind: "css", schemeTarget: "music", dayValue: () => kvGet("music-custom-css") || "" },
         { key: nightSlotKeys.reading, label: "阅读 CSS", kind: "css", schemeTarget: "reading", dayValue: () => loadReadingCustomCss() },
+        { key: nightSlotKeys.mixology, label: "独家特调 CSS", kind: "css", schemeTarget: MIX_APP_CSS_SCHEME_TARGET, dayValue: () => loadMixAppCss() },
         { key: nightSlotKeys.mascot, label: "小卷聊天 CSS", kind: "css", schemeTarget: "chat_session", dayValue: () => loadMascotSettings().chatCustomCSS || "" },
+        { key: nightSlotKeys.resourceHub, label: "资源集市 CSS", kind: "css", schemeTarget: RESOURCE_HUB_CSS_SCHEME_TARGET, dayValue: () => loadResourceHubCss() },
     ];
+    // 装了插件才列：开关在扩展插件页切到这套改，这里只看、清掉
+    if (loadChatPlugins().length > 0) {
+        appRows.push({
+            key: nightSlotKeys.chatPlugins, label: "聊天插件", kind: "look",
+            where: "在聊天 → 主页 → 扩展插件里切到{name}改",
+            valueText: pluginLookText,
+        });
+    }
     return [
         { title: "外观（全局）", rows: themeRows },
         { title: "各 App", rows: appRows },
@@ -176,7 +207,7 @@ function entityConfigured(entity: NightEntity, set: Record<string, NightBinding>
     return entity.sections.some((section) => section.rows.some((row) => set[row.key]));
 }
 
-function SlotRows({ setId, rows, onOpen }: { setId: string; rows: SlotRow[]; onOpen: (row: SlotRow) => void }) {
+function SlotRows({ setId, rows, onOpen, children }: { setId: string; rows: SlotRow[]; onOpen: (row: SlotRow) => void; children?: ReactNode }) {
     const set = loadNightSet(setId);
     return (
         <div className="menu-group">
@@ -189,6 +220,7 @@ function SlotRows({ setId, rows, onOpen }: { setId: string; rows: SlotRow[]; onO
                     </span>
                 </button>
             ))}
+            {children}
         </div>
     );
 }
@@ -200,8 +232,9 @@ function useSheetHost(): HTMLElement | null {
 }
 
 /** 外观 → 某套搭配 */
-export function NightSetPage({ setId, onOpenEntity }: { setId: string; onOpenEntity: (entity: NightEntity) => void }) {
+export function NightSetPage({ setId, onOpenEntity, onOpenSplash }: { setId: string; onOpenEntity: (entity: NightEntity) => void; onOpenSplash: () => void }) {
     useNightRevision();
+    const splashLibrary = useSplashLibrary();
     const host = useSheetHost();
     const [sheet, setSheet] = useState<SlotRow | null>(null);
     const [batchOpen, setBatchOpen] = useState(false);
@@ -217,10 +250,20 @@ export function NightSetPage({ setId, onOpenEntity }: { setId: string; onOpenEnt
 
     return (
         <div className="night-page">
-            {appSections.map((section) => (
+            {appSections.map((section, index) => (
                 <section key={section.title} className="night-set-group">
                     <h3 className="appearance-menu-section-title">{section.title}</h3>
-                    <SlotRows setId={setId} rows={section.rows} onOpen={setSheet} />
+                    <SlotRows setId={setId} rows={section.rows} onOpen={setSheet}>
+                        {index === 0 ? (
+                            <button type="button" className="menu-item night-card-row" onClick={onOpenSplash}>
+                                <span className="menu-label night-set-label">开屏动画</span>
+                                <span className="menu-right">
+                                    <span className="menu-desc night-set-value">{splashPoolSummary(splashLibrary, setId)}</span>
+                                    <ChevronRight size={16} aria-hidden="true" />
+                                </span>
+                            </button>
+                        ) : null}
+                    </SlotRows>
                 </section>
             ))}
 
