@@ -786,6 +786,11 @@
   cursor: pointer;
 }
 
+.binding-sheet-option:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .binding-sheet-option[data-selected="true"] {
   background: var(--c-input);
 }
@@ -2644,6 +2649,48 @@
   width: 100%;
 }
 
+/* 截断量：右边一个数字框，下面写范围（分应用那页每行也是这个框） */
+.memory-number-item .menu-label-group {
+  flex: 1;
+  min-width: 0;
+}
+
+.memory-budget-field {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.ui-input.memory-budget-input {
+  width: 92px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  text-align: right;
+  font-size: calc(14px*var(--app-text-scale,1));
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-budget-range {
+  font-size: calc(10.5px*var(--app-text-scale,1));
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-app-budget-row[data-custom] .memory-budget-input {
+  color: var(--chip-accent);
+  font-weight: 600;
+}
+
+/* 分应用那页：没单独设时框里是「默认 100000」，要放得下 */
+.memory-app-budget-row .memory-budget-input {
+  width: 120px;
+}
+
+.memory-app-budget-row .memory-budget-input::placeholder {
+  font-size: calc(12.5px*var(--app-text-scale,1));
+}
+
 .data-management-menu .menu-label-group > .menu-label {
   font-weight: 600;
 }
@@ -4287,7 +4334,22 @@
 .ui-swipe-action[data-variant="replace"] { background: var(--c-warning); }
 .ui-swipe-action[data-variant="export"] { background: var(--c-icon); }
 .ui-swipe-action[data-variant="delete"] { background: var(--c-danger); }
+.ui-swipe-action[data-variant="copy"] { background: var(--c-icon-active); }
+.ui-swipe-action[data-variant="move"] { background: var(--c-success); }
+.ui-swipe-action[data-variant="more"] { background: var(--c-icon); }
 .ui-swipe-action:active { filter: brightness(0.9); }
+.ui-swipe-action:disabled { opacity: 0.4; cursor: default; filter: none; }
+/* 选 API 的列表（聊天 / 阅读 / 手记的弹窗、剧情侧栏、悬浮快捷键）：左滑「复制 / 编辑」。
+   行从右边变窄露出按钮（名字留在左边），按钮比条目列表的窄一点，颜色用图标色板里的蓝、绿 */
+.api-row-swipe { border-radius: 14px; }
+.api-row-swipe[data-swiping="true"] { background: var(--c-input); }
+.api-row-swipe > .ui-swipe-content { overflow: hidden; }
+.api-row-swipe .ui-swipe-action { width: 52px; gap: 2px; font-size: calc(10.5px * var(--app-text-scale, 1)); }
+.api-row-swipe .ui-swipe-action[data-variant="api-copy"] { background: #5B8FB9; }
+.api-row-swipe .ui-swipe-action[data-variant="api-edit"] { background: #5DA87A; }
+/* 剧情侧栏那种一条条分隔线的平铺列表：不要圆角，滑开时底色跟着文字色淡淡一层 */
+.api-row-swipe-flat { border-radius: 0; }
+.api-row-swipe-flat[data-swiping="true"] { background: color-mix(in srgb, currentColor 6%, transparent); }
 .ui-entry-icon {
   flex-shrink: 0;
   color: var(--c-text);
@@ -5264,6 +5326,64 @@
   color: #fff;
 }
 
+/* 排序：只有图标的白底圆钮（同时带着 mem-entry-add-btn，这里把黑底改回白底） */
+.mem-entry-sort-btn {
+  width: 40px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  background: #fff;
+  color: var(--c-text-title);
+}
+
+.mem-sort-wrap {
+  flex-shrink: 0;
+}
+
+/* 排序小菜单：颜色跟记忆卡片一样（卡片色叠在页面底色上，免得半透明透字），不要阴影 */
+.mem-sort-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 90;
+  min-width: 132px;
+  padding: 5px;
+  border-radius: 14px;
+  border: 1px solid var(--c-card-border);
+  background: linear-gradient(var(--c-card), var(--c-card)), var(--c-page-body-bg);
+  color: var(--c-text-title);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mem-sort-menu button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border-radius: 10px;
+  padding: 8px 10px 8px 6px;
+  font-size: calc(12.5px*var(--app-text-scale,1));
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mem-sort-menu button:active {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.mem-sort-check {
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .mem-entry-add-btn:active,
 .mem-entry-clear-btn:active,
 .mem-empty-add-btn:active {
@@ -5871,4 +5991,9 @@
   flex-wrap: wrap;
   gap: 6px;
   padding: 0 10px 8px;
+}
+/* 选人设：名字后面括号里的备注，浅灰色和名字分开 */
+.binding-sheet-option-hint {
+  color: color-mix(in srgb, var(--c-text, #6b7280) 65%, transparent);
+  font-weight: 400;
 }
