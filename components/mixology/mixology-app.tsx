@@ -6,18 +6,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-    Archive, ChevronLeft, Copy, Download, GlassWater, ImageDown, Martini, MoreHorizontal, Pencil, Play, Plug, Plus, RefreshCw, Share2, SlidersHorizontal, Trash2, Upload, Users, Wine, X } from "lucide-react";
+    Archive, ChevronLeft, Copy, Download, GlassWater, ImageDown, ImagePlus, Martini, MessageSquareDashed, MoreHorizontal, Palette, Pencil, Play, Plug, Plus, RefreshCw, Settings, Share2, SlidersHorizontal, Sparkles, Trash2, Upload, Users, Wine, X } from "lucide-react";
 import {
     clearMixMaterialPublished,
     clearMixRecipePublished,
     deleteMixMaterial,
     deleteMixRecipe,
     deleteMixSession,
+    patchMixSessionMeta,
     getMixBuiltin,
     getMixMaterial,
     isMixBuiltinId,
     listMixPickables,
     MIX_CABINET_UPDATED_EVENT,
+    getMixRecipe,
     loadMixCabinet,
     loadMixProfile,
     loadMixRecipes,
@@ -36,6 +38,8 @@ import {
     createMixId,
     MIX_KIND_LABELS,
     MIX_KIND_SECTION_LABELS,
+    MIX_OPENING_GENERATE,
+    MIX_OPENING_NONE,
     MIX_SLOT_ORDER,
     mixCloudState,
     mixKindHasCover,
@@ -44,6 +48,7 @@ import {
     type MixMaterialKind,
     type MixRecipe,
     type MixSession,
+    mixEntryFor,
     mixSlotEntries,
     mixSlotFirstId,
     type MixSlotEntry,
@@ -51,11 +56,16 @@ import {
 import { fetchCurrentAccount } from "@/lib/account-client";
 import { MixHallGoneError, shareHallMaterial, shareHallRecipe, updateHallMaterial, updateHallRecipe } from "@/lib/mixology/hall-client";
 import { exportMixMaterial, exportMixMaterialPng, exportMixRecipeFile, importMixRecipePack, mixTrustedMechanismNames, parseMixMaterialsFromJson, parseMixMaterialsFromPng, parseMixRecipeFile } from "@/lib/mixology/transfer";
-import { MixMaterialEditor } from "./mixology-editor";
+import { MixGuideToggle, MixMaterialEditor, readCoverFile } from "./mixology-editor";
+import { MixAppCssSheet } from "./app-css-sheet";
+import { MixSettingsSheet } from "./settings-sheet";
+import { SessionCustomCSS } from "@/components/ui/session-custom-css";
+import { nightSlotKeys } from "@/lib/night-mode";
+import { loadMixAppCss, MIX_APP_CSS_EVENT, loadMixHallEnabled, MIX_HALL_ENABLED_EVENT } from "@/lib/mixology/app-css";
 import { MixMatAutoCover, mixMatHasAutoCover } from "./mixology-preview";
 import { MixologyGame } from "./mixology-game";
 import { CommentThread, MixologyHall } from "./mixology-hall";
-import { AuthorAvatar, KindGlyph, MatCard, MaterialDetail, MixConfirm, MixTagList, SealedNote, formatMixTime } from "./mixology-shared";
+import { AuthorAvatar, KindGlyph, MatCard, MixKindAvatar, MaterialDetail, MixConfirm, MixTagList, SealedNote, formatMixTime } from "./mixology-shared";
 import { MixConnectorSheet } from "./connector-sheet";
 import { MixSlotEditor } from "./slot-editor";
 import { describeMixCondition } from "@/lib/mixology/state";
@@ -87,6 +97,18 @@ async function readAvatarFile(file: File): Promise<string> {
 
 type MixTab = "menu" | "hall" | "bar" | "cabinet" | "games";
 
+/**
+ * 酒局列表上的名字：「角色名 · 配方名」。配方名本身已经以角色名开头的
+ *（导入的「车哉煦 · 白页杂志」这种）就不再叠一次角色名。
+ */
+function mixSessionLabel(session: MixSession): string {
+    const charName = session.charName.trim();
+    const recipeName = session.recipe.name.trim();
+    if (!recipeName) return charName;
+    if (!charName || recipeName.startsWith(charName)) return recipeName;
+    return `${charName} · ${recipeName}`;
+}
+
 // ── 主组件 ──
 
 export function MixologyApp({ onClose }: { onClose: () => void }) {
@@ -113,9 +135,35 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     const [profileAvatar, setProfileAvatar] = useState("");
     const avatarFileRef = useRef<HTMLInputElement | null>(null);
     const [detail, setDetail] = useState<MixMaterial | null>(null);
+    // 导入的角色卡内容改不了，封面可以自己配一张（列表、对局背景都用它）
+    const detailCoverRef = useRef<HTMLInputElement | null>(null);
+    // 整个 App 的界面 CSS（日间一份，夜间搭配另配）；编辑面板在吧台/对局等页的右上角
+    const [appCss, setAppCss] = useState(() => loadMixAppCss());
+    const [cssOpen, setCssOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    // 酒材 / 配方页开关（设置里，默认关）：关着时这两页和分享、创作者资料、评论的入口都收起
+    const [hallOn, setHallOn] = useState(() => loadMixHallEnabled());
+    useEffect(() => {
+        const onChange = (e: Event) => setHallOn(Boolean((e as CustomEvent).detail));
+        window.addEventListener(MIX_HALL_ENABLED_EVENT, onChange);
+        return () => window.removeEventListener(MIX_HALL_ENABLED_EVENT, onChange);
+    }, []);
+    useEffect(() => {
+        if (!hallOn && (tab === "menu" || tab === "hall")) setTab("bar");
+    }, [hallOn, tab]);
+    useEffect(() => {
+        const onChange = (e: Event) => setAppCss(String((e as CustomEvent).detail ?? ""));
+        window.addEventListener(MIX_APP_CSS_EVENT, onChange);
+        return () => window.removeEventListener(MIX_APP_CSS_EVENT, onChange);
+    }, []);
     const [editor, setEditor] = useState<{ kind: MixMaterialKind; initial?: MixMaterial } | null>(null);
+    // 编辑弹窗标题旁 ⓘ 的开合：每次打开编辑器都从收起开始（ⓘ 默认不显示，只有美化打开它才有用）
+    const [editorGuideOpen, setEditorGuideOpen] = useState(false);
+    useEffect(() => { setEditorGuideOpen(false); }, [editor]);
     const [barTab, setBarTab] = useState<"create" | "mine">("create");
     const [recipeMenu, setRecipeMenu] = useState<MixRecipe | null>(null);
+    /** 重命名：⋯ 菜单里点「重命名」打开的小弹层（draft 是正在输入的新名字） */
+    const [renaming, setRenaming] = useState<{ recipe: MixRecipe; draft: string } | null>(null);
     const [confirm, setConfirm] = useState<{
         title: string;
         body?: ReactNode;
@@ -125,13 +173,15 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     } | null>(null);
     const [barSlots, setBarSlots] = useState<Partial<Record<MixMaterialKind, MixSlotEntry[]>>>({});
     /**
-     * 吧台的"改搭配存回原杯"模式：装载导入配方时记下原杯，存杯直接覆写它
-     * （保留 imported 标记与署名）。导入的配方内容动不了，但用哪件材料随便换。
+     * 吧台的"改搭配存回原杯"模式：从我的配方装载时记下原杯（自己的、导入的都算），
+     * 按调配时直接覆写它（保留 imported 标记与署名）再开局。导入的配方内容动不了，但用哪件材料随便换。
      */
     const [barEditing, setBarEditing] = useState<MixRecipe | null>(null);
     const [slotPicker, setSlotPicker] = useState<MixMaterialKind | null>(null);
     const [slotEditor, setSlotEditor] = useState<MixMaterialKind | null>(null);
     const [nameSheetOpen, setNameSheetOpen] = useState(false);
+    /** 对局列表上改某一局的备注 */
+    const [noteEdit, setNoteEdit] = useState<{ id: string; label: string; draft: string } | null>(null);
     const [recipeName, setRecipeName] = useState("");
     const [openingPicker, setOpeningPicker] = useState<MixRecipe | null>(null);
     const [playing, setPlaying] = useState<string | null>(null);
@@ -156,12 +206,14 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
     useEffect(() => {
+        // 账号 id 只给酒柜详情的评论区用：那两页关着就不必去问
+        if (!hallOn) return;
         let cancelled = false;
         void fetchCurrentAccount()
             .then((res) => { if (!cancelled && res.account) setMyId(res.account.id); })
             .catch(() => { /* 未登录/自部署：匿名浏览态 */ });
         return () => { cancelled = true; };
-    }, []);
+    }, [hallOn]);
 
     const refresh = useCallback(() => {
         setCabinet(loadMixCabinet());
@@ -237,19 +289,33 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
         setWheelIndex(best);
     }, []);
 
+    /**
+     * 存进配方的槽位：吧台上除了面具以外全部照存（顺序、触发条件都在 entry 里）。
+     * 面具是每局自己挑的，配方里原来是什么就留什么——吧台上换的面具只管这一局。
+     */
+    const slotsToKeep = (keepPersona?: MixSlotEntry[]): Partial<Record<MixMaterialKind, MixSlotEntry[]>> => {
+        const { persona: _persona, ...rest } = barSlots;
+        return keepPersona?.length ? { ...rest, persona: keepPersona } : rest;
+    };
+
     const handleBrew = () => {
         if (!mixSlotEntries(barSlots, "character").length) {
             showToast("先给第一槽挑一张角色卡。");
             return;
         }
-        // 存回原杯模式：不弹起名，直接覆写被装载的那杯（imported 与署名原样保留）
+        // 存回原杯模式：不弹起名，直接覆写被装载的那杯（imported 与署名原样保留），然后直接开局
         if (barEditing) {
-            saveMixRecipe({ ...barEditing, slots: { ...barSlots }, updatedAt: Date.now() });
+            // 从库里重读一次：装载之后改过名、发布过，都以库里那份为准
+            const base = getMixRecipe(barEditing.id) ?? barEditing;
+            const saved: MixRecipe = { ...base, slots: slotsToKeep(mixSlotEntries(base.slots, "persona")), updatedAt: Date.now() };
+            saveMixRecipe(saved);
             setBarSlots({});
             setBarEditing(null);
             refresh();
             setBarTab("mine");
-            showToast(`「${barEditing.name}」的搭配已更新。`);
+            showToast(`已存回「${saved.name}」。`);
+            // 这一局用吧台上的全部搭配开（包括这次挑的面具）
+            handleStartRecipe({ ...saved, slots: { ...barSlots } });
             return;
         }
         const character = slotMaterials.character?.[0];
@@ -266,7 +332,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
         const recipe: MixRecipe = {
             id: createMixId("mixrec"),
             name,
-            slots: { ...barSlots },
+            slots: slotsToKeep(),
             createdAt: Date.now(),
             updatedAt: Date.now(),
         };
@@ -275,7 +341,9 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
         setBarSlots({});
         refresh();
         setBarTab("mine");
-        showToast(`「${name}」已入方案。`);
+        showToast(`「${name}」已存进我的配方。`);
+        // 存完直接开局，这一局带上吧台上挑的面具
+        handleStartRecipe({ ...recipe, slots: { ...barSlots } });
     };
 
     const handleStartRecipe = (recipe: MixRecipe) => {
@@ -285,11 +353,8 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             showToast("这杯特调的角色卡已不在酒柜里。");
             return;
         }
-        if (card.openings.length > 1) {
-            setOpeningPicker(recipe);
-            return;
-        }
-        startWithOpening(recipe, 0);
+        // 开局一律先选开场：卡上写的那几段，后面接内置的「定制开场白」「不要开场白」
+        setOpeningPicker(recipe);
     };
 
     const startWithOpening = (recipe: MixRecipe, openingIndex: number) => {
@@ -565,6 +630,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     if (playing) {
         return (
             <div className="mixology-app">
+                <SessionCustomCSS css={appCss} scope=".mixology-app" nightKey={nightSlotKeys.mixology} />
                 <MixologyGame
                     sessionId={playing}
                     onBack={() => { setPlaying(null); refresh(); }}
@@ -592,17 +658,26 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     // 酒柜详情里的评论区：自己发布过的（publishedId）或从酒材页整件入柜的
     // （imported 且 id 就是线上 id，前缀 mxi_）能对上线上条目；随配方连料入柜的
     // 材料 id 是作者本地 id，线上没有对应条目，不显示评论区。
-    const detailHallId = detail
+    const detailHallId = detail && hallOn
         ? detail.publishedId ?? (detail.imported && detail.id.startsWith("mxi_") ? detail.id : null)
         : null;
 
     return (
         <div className="mixology-app">
+            <SessionCustomCSS css={appCss} scope=".mixology-app" nightKey={nightSlotKeys.mixology} />
             <div className="mix-header">
                 <button type="button" className="mix-icon-btn" onClick={onClose} aria-label="关闭"><ChevronLeft size={20} /></button>
                 <div className="mix-header-title">独家<em>特调</em></div>
+                {/* 酒柜页头部已经挤满（资料/连接器/导入），界面外观入口放在其余各页 */}
+                {tab !== "cabinet" ? (
+                    <button type="button" className="mix-icon-btn mix-header-css" onClick={() => setCssOpen(true)} aria-label="界面外观" title="界面外观：自定义独家特调的样式"><Palette size={17} /></button>
+                ) : null}
+                {tab === "bar" || tab === "games" ? (
+                    <button type="button" className="mix-icon-btn mix-header-settings" onClick={() => setSettingsOpen(true)} aria-label="设置" title="设置"><Settings size={17} /></button>
+                ) : null}
                 {tab === "cabinet" ? (
                     <>
+                        {hallOn ? (
                         <button
                             type="button"
                             className="mix-profile-chip"
@@ -617,6 +692,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             <span className="mix-profile-name">{profile.name || "起个笔名"}</span>
                             <Pencil size={12} />
                         </button>
+                        ) : null}
                         <button type="button" className="mix-icon-btn" onClick={() => setConnectorsOpen(true)} aria-label="连接器" title="连接器：给机括用的外部接口"><Plug size={17} /></button>
                         <button type="button" className="mix-icon-btn" onClick={() => importFileRef.current?.click()} aria-label="导入材料" title="从文件导入"><Upload size={17} /></button>
                     </>
@@ -684,12 +760,6 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                         </div>
                     {barTab === "create" ? (
                     <div className="mix-bar-stage" data-centered="true">
-                        {barEditing ? (
-                            <div className="mix-bar-hint" style={{ color: "var(--mix-gold)" }}>
-                                正在改「{barEditing.name}」的搭配，存杯将存回这杯 ·{" "}
-                                <span style={{ textDecoration: "underline", cursor: "pointer" }} onClick={() => { setBarEditing(null); setBarSlots({}); }}>放弃</span>
-                            </div>
-                        ) : null}
                         <div className="mix-bar-hint">左右滑动切换槽位 · 点击槽位选材料 · 一格可以叠多件</div>
                         <div className="mix-wheel" ref={wheelRef} onScroll={handleWheelScroll}>
                             {MIX_SLOT_ORDER.map((kind) => {
@@ -717,7 +787,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                                         // eslint-disable-next-line @next/next/no-img-element
                                                         <img className="mix-slot-cover" src={chosen.cover} alt={chosen.name} />
                                                     ) : (
-                                                        <div className="mix-slot-glyph"><KindGlyph kind={kind} size={34} /></div>
+                                                        <div className="mix-slot-glyph"><MixKindAvatar kind={kind} avatar={chosen.kind === "persona" ? chosen.cover : undefined} size={34} avatarSize={96} /></div>
                                                     )}
                                                     <div className="mix-slot-name">{chosen.name}{extra > 0 ? ` +${extra}` : ""}</div>
                                                     {stack.length > 1 ? (
@@ -778,7 +848,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                     .filter(Boolean);
                                 // 配方的云端徽章：自己改过搭配、或任一自有材料没上架/没同步，都算"有未上架修改"
                                 const cloudBadge = (() => {
-                                    if (recipe.imported || !recipe.publishedId) return null;
+                                    if (!hallOn || recipe.imported || !recipe.publishedId) return null;
                                     const partsDirty = MIX_SLOT_ORDER.some((k) => mixSlotEntries(recipe.slots, k).some((entry) => {
                                         if (isMixBuiltinId(entry.materialId)) return false;
                                         const m = cabinet.find((x) => x.id === entry.materialId);
@@ -844,11 +914,11 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                         name={material.name}
                                         hook={material.hook}
                                         tags={material.tags}
-                                        cover={material.kind === "character" ? material.cover : undefined}
+                                        cover={material.kind === "character" || material.kind === "persona" ? material.cover : undefined}
                                         preview={mixMatHasAutoCover(material) ? <MixMatAutoCover material={material} /> : undefined}
                                         badge={isMixBuiltinId(material.id)
                                             ? "官方"
-                                            : material.imported || mixCloudState(material) === "local"
+                                            : !hallOn || material.imported || mixCloudState(material) === "local"
                                                 ? undefined
                                                 : mixCloudState(material) === "dirty" ? "有未上架修改" : "已上架"}
                                         author={!isMixBuiltinId(material.id) ? material.author : undefined}
@@ -875,6 +945,8 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             sessions.map((session) => {
                                 const sessionCardId = mixSlotFirstId(session.recipe.slots, "character");
                                 const card = sessionCardId ? cabinet.find((m) => m.id === sessionCardId) : null;
+                                const label = mixSessionLabel(session);
+                                const note = session.note?.trim();
                                 return (
                                     <div className="mix-session-row" key={session.id} onClick={() => setPlaying(session.id)}>
                                         {card?.cover ? (
@@ -884,9 +956,21 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                             <div className="mix-session-ava-fallback">{session.charName.slice(0, 1)}</div>
                                         )}
                                         <div className="mix-session-info">
-                                            <div className="mix-session-name">{session.charName} · {session.recipe.name}</div>
-                                            <div className="mix-session-sub">{mixRoundCount(session.turns)} 轮 · {formatMixTime(session.updatedAt)}</div>
+                                            {/* 写了备注：备注当标题，原来的「角色 · 特调名」挪到第二行 */}
+                                            <div className="mix-session-name">{note || label}</div>
+                                            <div className="mix-session-sub">{note ? `${label} · ` : ""}{mixRoundCount(session.turns)} 轮 · {formatMixTime(session.updatedAt)}</div>
                                         </div>
+                                        <button
+                                            type="button"
+                                            className="mix-icon-btn"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                setNoteEdit({ id: session.id, label, draft: session.note ?? "" });
+                                            }}
+                                            aria-label="编辑备注"
+                                        >
+                                            <Pencil size={16} />
+                                        </button>
                                         <button
                                             type="button"
                                             className="mix-icon-btn"
@@ -894,7 +978,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                                 e.stopPropagation();
                                                 setConfirm({
                                                     title: "删除这场酒局？",
-                                                    body: <>「{session.charName} · {session.recipe.name}」的 {mixRoundCount(session.turns)} 轮对话会一起消失，无法找回。</>,
+                                                    body: <>「{mixSessionLabel(session)}」的 {mixRoundCount(session.turns)} 轮对话会一起消失，无法找回。</>,
                                                     confirmText: "删除",
                                                     tone: "danger",
                                                     run: () => { deleteMixSession(session.id); refresh(); },
@@ -926,12 +1010,16 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             ) : null}
 
             <div className="mix-nav">
-                <button type="button" className="mix-nav-btn" data-active={tab === "menu" ? "true" : undefined} onClick={() => setTab("menu")}>
-                    <Wine size={19} strokeWidth={1.8} />酒材
-                </button>
-                <button type="button" className="mix-nav-btn" data-active={tab === "hall" ? "true" : undefined} onClick={() => setTab("hall")}>
-                    <Users size={19} strokeWidth={1.8} />配方
-                </button>
+                {hallOn ? (
+                    <>
+                        <button type="button" className="mix-nav-btn" data-active={tab === "menu" ? "true" : undefined} onClick={() => setTab("menu")}>
+                            <Wine size={19} strokeWidth={1.8} />酒材
+                        </button>
+                        <button type="button" className="mix-nav-btn" data-active={tab === "hall" ? "true" : undefined} onClick={() => setTab("hall")}>
+                            <Users size={19} strokeWidth={1.8} />配方
+                        </button>
+                    </>
+                ) : null}
                 <button type="button" className="mix-nav-btn" data-active={tab === "bar" ? "true" : undefined} onClick={() => setTab("bar")}>
                     <Martini size={19} strokeWidth={1.8} />吧台
                 </button>
@@ -954,7 +1042,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             <div className="mix-sheet-title">
                                 {detail.name}
                                 {isMixBuiltinId(detail.id) ? <span className="mix-mat-badge" style={{ marginLeft: 6 }}>官方</span> : null}
-                                {!isMixBuiltinId(detail.id) && !detail.imported && mixCloudState(detail) !== "local" ? (
+                                {hallOn && !isMixBuiltinId(detail.id) && !detail.imported && mixCloudState(detail) !== "local" ? (
                                     <span className="mix-cloud-badge" data-dirty={mixCloudState(detail) === "dirty" ? "true" : undefined}>
                                         {mixCloudState(detail) === "dirty" ? "有未上架修改" : "已上架"}
                                     </span>
@@ -1037,6 +1125,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             ) : null}
                             {!isMixBuiltinId(detail.id) && !detail.imported ? (
                                 <>
+                                    {hallOn ? (
                                     <button
                                         type="button"
                                         className="mix-icon-btn"
@@ -1061,7 +1150,41 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                     >
                                         {detail.publishedId ? <RefreshCw size={16} /> : <Share2 size={16} />}
                                     </button>
+                                    ) : null}
                                     <button type="button" className="mix-icon-btn" onClick={() => { setEditor({ kind: detail.kind, initial: detail }); setDetail(null); }} aria-label="编辑"><Pencil size={16} /></button>
+                                </>
+                            ) : null}
+                            {detail.imported && detail.kind === "character" ? (
+                                <>
+                                    <button
+                                        type="button"
+                                        className="mix-icon-btn"
+                                        onClick={() => detailCoverRef.current?.click()}
+                                        aria-label={detail.cover ? "换封面" : "加封面"}
+                                        title={detail.cover ? "换封面（只改你这里，内容仍然改不了）" : "加封面（只改你这里，内容仍然改不了）"}
+                                    >
+                                        <ImagePlus size={16} />
+                                    </button>
+                                    <input
+                                        ref={detailCoverRef}
+                                        type="file"
+                                        accept="image/*"
+                                        style={{ display: "none" }}
+                                        onChange={(e) => {
+                                            const file = e.target.files?.[0];
+                                            e.target.value = "";
+                                            if (!file) return;
+                                            const target = detail;
+                                            void readCoverFile(file).then((cover) => {
+                                                const fresh = getMixMaterial(target.id) ?? target;
+                                                const next = { ...fresh, cover, localCover: true, updatedAt: Date.now() } as MixMaterial;
+                                                saveMixMaterial(next);
+                                                setDetail(next);
+                                                refresh();
+                                                showToast("封面已换好。");
+                                            }).catch(() => showToast("封面图读取失败，请换一张试试。"));
+                                        }}
+                                    />
                                 </>
                             ) : null}
                             {!isMixBuiltinId(detail.id) ? (
@@ -1073,7 +1196,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                         body: <>
                                             「{detail.name}」将从酒柜里移除，用到它的特调会缺一味。
                                             <br />
-                                            {detail.imported ? "之后可以再去酒材页入柜一次。" : "这一步不能撤销，只删本地，已上架的版本不受影响。"}
+                                            {!hallOn ? "这一步不能撤销。" : detail.imported ? "之后可以再去酒材页入柜一次。" : "这一步不能撤销，只删本地，已上架的版本不受影响。"}
                                         </>,
                                         confirmText: "删除",
                                         tone: "danger",
@@ -1087,7 +1210,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             <button type="button" className="mix-icon-btn" onClick={() => setDetail(null)} aria-label="关闭"><X size={18} /></button>
                         </div>
                         <div className="mix-sheet-body">
-                            <div className="mix-author-row" style={{ marginTop: 2 }}>
+                            <div className="mix-author-row mix-detail-author">
                                 {detail.imported ? (
                                     <>
                                         <AuthorAvatar name={detail.author || "匿名调酒师"} avatar={detail.authorAvatar} />
@@ -1102,7 +1225,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                 )}
                             </div>
                             <MixTagList tags={detail.tags} />
-                            {/* 与酒材页同一套展示：角色卡点开看门面（画布/一句话介绍），设定正文进「编辑」看 */}
+                            {/* 与酒材页同一套展示：角色卡点开看门面（画布/简介），设定正文进「编辑」看 */}
                             {detail.kind === "character" ? (
                                 <SealedNote hook={detail.hook} canvas={(detail as MixCharacterCard).canvas} charName={(detail as MixCharacterCard).charName} />
                             ) : (
@@ -1125,6 +1248,8 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
 
             {/* 创作者资料编辑 */}
             {connectorsOpen ? <MixConnectorSheet onClose={() => setConnectorsOpen(false)} onToast={showToast} /> : null}
+            {cssOpen ? <MixAppCssSheet onClose={() => setCssOpen(false)} onToast={showToast} /> : null}
+            {settingsOpen ? <MixSettingsSheet onClose={() => setSettingsOpen(false)} /> : null}
             {profileOpen ? (
                 <div className="mix-sheet-mask" onClick={() => setProfileOpen(false)}>
                     <div className="mix-sheet" onClick={(e) => e.stopPropagation()}>
@@ -1194,7 +1319,10 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                 <div className="mix-sheet-mask">
                     <div className="mix-sheet" style={{ maxHeight: "92%" }}>
                         <div className="mix-sheet-head">
-                            <div className="mix-sheet-title">{editor.initial ? "编辑" : "自建"}{MIX_KIND_LABELS[editor.kind]}</div>
+                            <div className="mix-sheet-title">
+                                {editor.initial ? "编辑" : "自建"}{MIX_KIND_LABELS[editor.kind]}
+                                <MixGuideToggle open={editorGuideOpen} onToggle={() => setEditorGuideOpen((v) => !v)} />
+                            </div>
                             {/* 上传替换：改现成的件时先问一声，表单里已经有内容了 */}
                             <button
                                 type="button"
@@ -1219,6 +1347,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             <MixMaterialEditor
                                 key={`${editor.kind}-${editorSeq}`}
                                 kind={editor.kind}
+                                guideOpen={editorGuideOpen}
                                 initial={editor.initial}
                                 onSave={(material) => {
                                     // 编辑器不经手发布记账字段，保存时从原件带回来，别把云端关联弄丢；
@@ -1297,7 +1426,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                             name={material.name}
                                             hook={material.hook}
                                             tags={material.tags}
-                                            cover={material.kind === "character" ? material.cover : undefined}
+                                            cover={material.kind === "character" || material.kind === "persona" ? material.cover : undefined}
                                             preview={mixMatHasAutoCover(material) ? <MixMatAutoCover material={material} /> : undefined}
                                             badge={isMixBuiltinId(material.id) ? "官方" : undefined}
                                             onClick={() => {
@@ -1306,7 +1435,8 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                                         const current = mixSlotEntries(prev, slotPicker);
                                                         // 已经在这一格里就不重复加
                                                         if (current.some((e) => e.materialId === material.id)) return prev;
-                                                        return { ...prev, [slotPicker]: [...current, { materialId: material.id }] };
+                                                        // 材料写了默认生效条件就带上，放进去以后在格子里照样能改
+                                                        return { ...prev, [slotPicker]: [...current, mixEntryFor(material)] };
                                                     });
                                                     setSlotPicker(null);
                                                 };
@@ -1332,6 +1462,42 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                 </div>
             ) : null}
 
+            {/* 酒局备注：只改列表上这一行怎么显示，不动对局内容，也不把这一局顶到最上面 */}
+            {noteEdit ? (
+                <div className="mix-sheet-mask" onClick={() => setNoteEdit(null)}>
+                    <div className="mix-sheet" onClick={(e) => e.stopPropagation()}>
+                        <div className="mix-sheet-head">
+                            <div className="mix-sheet-title">酒局备注</div>
+                            <button type="button" className="mix-icon-btn" onClick={() => setNoteEdit(null)} aria-label="关闭"><X size={18} /></button>
+                        </div>
+                        <div className="mix-sheet-body">
+                            <input
+                                className="mix-input"
+                                value={noteEdit.draft}
+                                onChange={(e) => setNoteEdit({ ...noteEdit, draft: e.target.value })}
+                                placeholder={noteEdit.label}
+                                maxLength={60}
+                                autoFocus
+                            />
+                            <div className="mix-form-footer">
+                                <button type="button" className="mix-ghost-btn" onClick={() => setNoteEdit(null)}>取消</button>
+                                <button
+                                    type="button"
+                                    className="mix-brew-btn"
+                                    onClick={() => {
+                                        patchMixSessionMeta(noteEdit.id, { note: noteEdit.draft.trim() || undefined });
+                                        setNoteEdit(null);
+                                        refresh();
+                                    }}
+                                >
+                                    保存
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+
             {/* 命名并保存特调 */}
             {nameSheetOpen ? (
                 <div className="mix-sheet-mask" onClick={() => setNameSheetOpen(false)}>
@@ -1345,12 +1511,12 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             <div className="mix-detail-label" style={{ margin: "12px 2px 6px" }}>这杯里有</div>
                             <div className="mix-detail-value">
                                 {MIX_SLOT_ORDER.filter((k) => slotMaterials[k]?.length)
-                                    .map((k) => `${MIX_KIND_LABELS[k]} · ${(slotMaterials[k] ?? []).map((m) => m.name).join(" + ")}`)
+                                    .map((k) => `${MIX_KIND_LABELS[k]} · ${(slotMaterials[k] ?? []).map((m) => m.name).join(" + ")}${k === "persona" ? "（只这一局，不存进配方）" : ""}`)
                                     .join("\n")}
                             </div>
                             <div className="mix-form-footer">
                                 <button type="button" className="mix-ghost-btn" onClick={() => setNameSheetOpen(false)}>再想想</button>
-                                <button type="button" className="mix-brew-btn" onClick={handleSaveRecipe}>存入方案</button>
+                                <button type="button" className="mix-brew-btn" onClick={handleSaveRecipe}>保存并开局</button>
                             </div>
                         </div>
                     </div>
@@ -1366,7 +1532,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             <button type="button" className="mix-icon-btn" onClick={() => setRecipeMenu(null)} aria-label="关闭"><X size={18} /></button>
                         </div>
                         <div className="mix-sheet-body">
-                            <div className="mix-author-row" style={{ margin: "2px 0 8px" }}>
+                            <div className="mix-author-row mix-detail-author">
                                 {recipeMenu.imported ? (
                                     <>
                                         <AuthorAvatar name={recipeMenu.author || "匿名调酒师"} avatar={recipeMenu.authorAvatar} />
@@ -1384,16 +1550,27 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                 type="button"
                                 className="mix-action-row"
                                 onClick={() => {
+                                    setRenaming({ recipe: recipeMenu, draft: recipeMenu.name });
+                                    setRecipeMenu(null);
+                                }}
+                            >
+                                <Pencil size={17} />
+                                <span>重命名<i>只改这杯的名字，搭配不动</i></span>
+                            </button>
+                            <button
+                                type="button"
+                                className="mix-action-row"
+                                onClick={() => {
                                     setBarSlots({ ...recipeMenu.slots });
-                                    // 导入的配方：进"存回原杯"模式——材料内容动不了，但换用哪件随便
-                                    setBarEditing(recipeMenu.imported ? recipeMenu : null);
+                                    // 进"存回原杯"模式：调配时覆写这杯再开局（导入的配方材料内容动不了，但换用哪件随便）
+                                    setBarEditing(recipeMenu);
                                     setBarTab("create");
                                     setRecipeMenu(null);
-                                    showToast(recipeMenu.imported ? "已装回吧台——换好材料点存杯，直接存回这杯。" : "已装回吧台，可以微调。");
+                                    showToast("已装回吧台，改完点调配会存回这杯。");
                                 }}
                             >
                                 <SlidersHorizontal size={17} />
-                                <span>装载到吧台<i>{recipeMenu.imported ? "换用哪件材料可以改，存杯存回这杯" : "把这杯的材料放回槽位，改一改再存"}</i></span>
+                                <span>装载到吧台<i>{recipeMenu.imported ? "换用哪件材料可以改，调配时存回这杯" : "把这杯的材料放回槽位，改完调配时存回这杯"}</i></span>
                             </button>
                             {recipeMenu.imported ? null : (
                             <button
@@ -1429,7 +1606,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                 <span>复制配方<i>生成一杯不关联云端的新配方，基于它继续改</i></span>
                             </button>
                             )}
-                            {recipeMenu.imported ? null : (
+                            {recipeMenu.imported || !hallOn ? null : (
                             <button
                                 type="button"
                                 className="mix-action-row"
@@ -1504,6 +1681,48 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                 </div>
             ) : null}
 
+            {/* 配方重命名 */}
+            {renaming ? (
+                <div className="mix-sheet-mask" onClick={() => setRenaming(null)}>
+                    <div className="mix-sheet" onClick={(e) => e.stopPropagation()}>
+                        <div className="mix-sheet-head">
+                            <div className="mix-sheet-title">重命名</div>
+                            <button type="button" className="mix-icon-btn" onClick={() => setRenaming(null)} aria-label="关闭"><X size={18} /></button>
+                        </div>
+                        <div className="mix-sheet-body">
+                            <input
+                                className="mix-input"
+                                value={renaming.draft}
+                                autoFocus
+                                onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
+                                placeholder="特调名"
+                            />
+                            <div className="mix-form-footer">
+                                <button type="button" className="mix-ghost-btn" onClick={() => setRenaming(null)}>取消</button>
+                                <button
+                                    type="button"
+                                    className="mix-brew-btn"
+                                    disabled={!renaming.draft.trim()}
+                                    onClick={() => {
+                                        const name = renaming.draft.trim();
+                                        if (!name) return;
+                                        const fresh = getMixRecipe(renaming.recipe.id) ?? renaming.recipe;
+                                        saveMixRecipe({ ...fresh, name, updatedAt: Date.now() });
+                                        // 这杯正装在吧台上改着：吧台那行提示跟着换名字
+                                        if (barEditing?.id === fresh.id) setBarEditing({ ...barEditing, name });
+                                        setRenaming(null);
+                                        refresh();
+                                        showToast(`已重命名为「${name}」。`);
+                                    }}
+                                >
+                                    保存
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+
             {/* 开场白选择 */}
             {openingPicker && openingCard?.kind === "character" ? (
                 <div className="mix-sheet-mask" onClick={() => setOpeningPicker(null)}>
@@ -1513,11 +1732,21 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             <button type="button" className="mix-icon-btn" onClick={() => setOpeningPicker(null)} aria-label="关闭"><X size={18} /></button>
                         </div>
                         <div className="mix-sheet-body">
-                            {(openingCard as MixCharacterCard).openings.map((opening, i) => (
+                            {/* 只列非空的几段：序号和装配器取开场时数的是同一份 */}
+                            {(openingCard as MixCharacterCard).openings.map((o) => o.trim()).filter(Boolean).map((opening, i) => (
                                 <button type="button" className="mix-opening-option" key={i} onClick={() => startWithOpening(openingPicker, i)}>
                                     {opening.length > 120 ? `${opening.slice(0, 120)}…` : opening}
                                 </button>
                             ))}
+                            {/* 卡上的开场后面接内置两项：定制开场白（让 AI 按两边人设现写）、不要开场白 */}
+                            <button type="button" className="mix-opening-option" data-builtin="generate" onClick={() => startWithOpening(openingPicker, MIX_OPENING_GENERATE)}>
+                                <Sparkles size={15} />
+                                <span>定制开场白</span>
+                            </button>
+                            <button type="button" className="mix-opening-option" data-builtin="blank" onClick={() => startWithOpening(openingPicker, MIX_OPENING_NONE)}>
+                                <MessageSquareDashed size={15} />
+                                <span>不要开场白</span>
+                            </button>
                         </div>
                     </div>
                 </div>

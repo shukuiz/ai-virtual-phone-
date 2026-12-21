@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { ArrowRight } from "lucide-react";
 
 import { AccountGate } from "@/components/auth/account-gate";
@@ -10,8 +10,10 @@ import { MediaMaintenanceScheduler } from "@/components/media-maintenance-schedu
 import { DesktopShell } from "./desktop-shell";
 import { OfflinePushRevampAnnouncement } from "./offline-push-revamp-announcement";
 import { SplashAnimation } from "./splash-animation";
+import { SplashBootStage } from "./splash/splash-boot-stage";
 import { MusicProvider } from "@/lib/music-context";
 import { hydrateKvDb, isKvHydrated } from "@/lib/kv-db";
+import { loadSplashLibrary, splashBootImage, splashBootPlan, syncSplashMirror, type SplashBootPlan } from "@/lib/splash-store";
 import { getThemeAssetMap, readThemeProfile } from "@/lib/theme-storage";
 import { resolveActiveIconSkins, type ThemeProfile } from "@/lib/theme-types";
 import { hasPendingMcpOAuthCallback } from "@/lib/tool-executor";
@@ -149,7 +151,30 @@ async function warmBuiltinFonts(shouldStop: () => boolean): Promise<void> {
   await Promise.all(BUILTIN_FONT_LOAD_SPECS.map((spec) => document.fonts.load(spec).catch(() => [])));
 }
 
+// 代码一加载就开始读开屏的原图，等开屏挂上时图通常已经好了
+if (typeof window !== "undefined") void splashBootImage();
+
+/** 动画没报告播完（比如后台被挂起过）也不能一直等 */
+const SPLASH_MAX_PLAY_MS = 20000;
+
 function SplashScreen({ ready = false, onEnter }: { ready?: boolean; onEnter?: () => void }) {
+  // localStorage 服务端读不到，挂上之后才决定放哪一套
+  const [plan, setPlan] = useState<SplashBootPlan | null>(null);
+  const [played, setPlayed] = useState(false);
+  useLayoutEffect(() => setPlan(splashBootPlan()), []);
+  useEffect(() => {
+    if (!plan) return;
+    const timer = window.setTimeout(() => setPlayed(true), SPLASH_MAX_PLAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [plan]);
+  useEffect(() => {
+    // 数据读出来以后再看一遍开关：刚打开时用的是 localStorage 那份，可能比数据库里的旧
+    if (played && ready && (plan?.autoEnter || loadSplashLibrary().autoEnter)) onEnter?.();
+  }, [plan, played, ready, onEnter]);
+  const custom = plan?.kind === "custom" ? plan : null;
+  // 开了「播完自动进入」就不用箭头了
+  const showEnter = plan !== null && !plan.autoEnter && !(ready && loadSplashLibrary().autoEnter);
+
   return (
     <main className="app-root splash-root">
       <section
@@ -159,16 +184,20 @@ function SplashScreen({ ready = false, onEnter }: { ready?: boolean; onEnter?: (
         <div className="phone-case">
           <div className="phone-frame">
             <div className="phone-shell splash-phone-screen">
-              <SplashAnimation />
-              <button
-                type="button"
-                className={ready ? "splash-enter-button splash-enter-button-show" : "splash-enter-button"}
-                onClick={onEnter}
-                disabled={!ready}
-                aria-label="Enter"
-              >
-                <ArrowRight size={18} strokeWidth={1.8} />
-              </button>
+              {custom ? <SplashBootStage plan={custom} onDone={() => setPlayed(true)} /> : null}
+              {plan?.kind === "float" ? <SplashAnimation onDone={() => setPlayed(true)} /> : null}
+              {showEnter ? (
+                <button
+                  type="button"
+                  className={ready ? "splash-enter-button splash-enter-button-show" : "splash-enter-button"}
+                  style={custom?.config.texts[0] ? { color: custom.config.texts[0].color } : undefined}
+                  onClick={onEnter}
+                  disabled={!ready}
+                  aria-label="Enter"
+                >
+                  <ArrowRight size={18} strokeWidth={1.8} />
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -250,6 +279,7 @@ export function MainApp() {
         return;
       }
       setKvHydrateFailed(false);
+      syncSplashMirror();
 
       let nextPreparedTheme: PreparedDesktopTheme | null = null;
       try {

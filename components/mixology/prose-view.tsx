@@ -7,7 +7,7 @@
 //   .mix-say-btn 对白后面的机括按钮（材料声明了 dialogueButton 才有）
 //   .mix-html-block 正文里的 HTML 片段（沙盒框） / .mix-code 代码块
 
-import { useMemo, type ReactNode } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import { Bookmark, Heart, Languages, Play, Quote, Sparkles, Star, StickyNote, Volume2 } from "lucide-react";
 import { parseMixProse, type MixProseParagraph } from "@/lib/mixology/prose";
 import { MixRichText } from "./rich-text";
@@ -48,6 +48,7 @@ export type MixProseDialogue = {
 };
 
 function renderParagraph(paragraph: MixProseParagraph, key: number, dialogue?: MixProseDialogue) {
+    if (paragraph.type === "insert") return null;
     // HTML 片段：沙盒框就地渲染（与开场画布、尾调同一个框）；代码块：等宽显示
     if (paragraph.type === "html") {
         return <div className="mix-html-block" key={key}><MixRichText text={paragraph.html} /></div>;
@@ -73,8 +74,10 @@ function renderParagraph(paragraph: MixProseParagraph, key: number, dialogue?: M
             {paragraph.segments.map((segment, i) => {
                 // 对白/心声里嵌着 ~强调~：外层类不变，强调以 .mix-accent 子 span 嵌套渲染
                 const quoted = segment.type === "dialogue";
+                // 句中引用（「」前面紧挨着字，比如 我「你」）带 data-inline：默认样式看不出区别，美化把对白画成气泡时可以单独放过它
+                const inline = quoted && segment.inline ? "true" : undefined;
                 const body = segment.inner ? (
-                    <span className={`mix-${segment.type}`} key={i}>
+                    <span className={`mix-${segment.type}`} data-inline={inline} key={i}>
                         {quoted ? "「" : null}
                         {segment.inner.map((run, j) =>
                             run.type === "accent"
@@ -84,7 +87,7 @@ function renderParagraph(paragraph: MixProseParagraph, key: number, dialogue?: M
                         {quoted ? "」" : null}
                     </span>
                 ) : (
-                    <span className={`mix-${segment.type}`} key={i}>{segment.text}</span>
+                    <span className={`mix-${segment.type}`} data-inline={inline} key={i}>{segment.text}</span>
                 );
                 if (!quoted || !dialogue?.actions.length) return body;
                 // 对白后面跟机括的按钮：文字去掉「」递给机括
@@ -113,11 +116,26 @@ function renderParagraph(paragraph: MixProseParagraph, key: number, dialogue?: M
     );
 }
 
-export function MixProseView({ text, dialogue, streaming }: { text: string; dialogue?: MixProseDialogue; streaming?: boolean }) {
+/**
+ * inserts：写在正文中间的状态栏 / 小剧场，正文里对应位置插了 mixInsertMark(序号) 那一行，就地画在那儿；
+ * 记号没解析出来的（被包进了 HTML / 代码块里）补在正文末尾，不丢。
+ */
+export function MixProseView({ text, dialogue, streaming, inserts }: { text: string; dialogue?: MixProseDialogue; streaming?: boolean; inserts?: ReactNode[] }) {
     const paragraphs = useMemo(() => parseMixProse(text, { streaming }), [text, streaming]);
+    const placed = new Set<number>();
+    // 段落序号不算插进来的块：对白按钮的 id 用它拼，插块前后一致
+    let index = 0;
+    const body = paragraphs.map((paragraph) => {
+        if (paragraph.type !== "insert") return renderParagraph(paragraph, index++, dialogue);
+        const node = inserts?.[paragraph.index];
+        if (node == null || placed.has(paragraph.index)) return null;
+        placed.add(paragraph.index);
+        return <Fragment key={`ins${paragraph.index}`}>{node}</Fragment>;
+    });
     return (
         <div className="mix-prose">
-            {paragraphs.map((paragraph, i) => renderParagraph(paragraph, i, dialogue))}
+            {body}
+            {inserts?.map((node, i) => (placed.has(i) ? null : <Fragment key={`ins${i}`}>{node}</Fragment>))}
         </div>
     );
 }

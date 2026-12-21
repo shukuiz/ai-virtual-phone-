@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { BookOpen, FileText, Plus, Trash2 } from "lucide-react";
+import { BookOpen, FileText, Info, Library, Link2, Plus, Regex, Trash2, UserRound, X } from "lucide-react";
 import type {
     MixCardProfileMode,
     MixCharacterCard,
@@ -14,9 +14,11 @@ import type {
     MixMaterialKind,
     MixTextMaterial,
     MixTicketVar,
+    MixWorldbookLink,
 } from "@/lib/mixology/types";
 import { createMixId, formatMixTags, MIX_KIND_LABELS, MIX_PANEL_DEFAULT_LAYOUT, MIX_SECTION_TITLE_DEFAULTS, MIX_TAG_MAX, mixPanelLayoutOf, normalizeMixConnectorNames, parseMixTags, type MixSectionTitleKey } from "@/lib/mixology/types";
-import { applyMixFilterRules } from "@/lib/mixology/prose";
+import { applyMixFilterRules, mixFilterFlags } from "@/lib/mixology/prose";
+import { MIX_WORLDBOOK_KINDS, mixFilterRuleFromRegex, readMixWorldbookLink } from "@/lib/mixology/library-import";
 import { createBuiltinChecklist } from "@/lib/mixology/builtin";
 import {
     buildMixCardFreeformText,
@@ -27,7 +29,11 @@ import {
     parseMixCardFreeformText,
 } from "@/lib/mixology/card-freeform";
 import { MixCraftSheet, MixPreviewInline, MixStructureSheet } from "./mixology-preview";
-import { MixConfirm } from "./mixology-shared";
+import { AuthorAvatar, MixConfirm, MixKindAvatar } from "./mixology-shared";
+import { AvatarCropDialog } from "@/components/chat/avatar-crop-dialog";
+import { MixRegexPicker, MixWorldbookPicker, type MixWorldbookPick } from "./mixology-library-pickers";
+import { loadUserIdentities } from "@/lib/settings-storage";
+import type { UserIdentity } from "@/components/settings/user-identity";
 
 const OPENING_SEPARATOR = "\n---\n";
 
@@ -123,8 +129,8 @@ const TEXT_FIELD_COPY: Record<"preface" | "base" | "flavor" | "glass" | "strengt
     },
 };
 
-/** 封面统一压到 900px 内的 JPEG dataURL，避免 kv 被大图撑爆 */
-async function readCoverFile(file: File): Promise<string> {
+/** 封面统一压到 900px 内的 JPEG dataURL，避免 kv 被大图撑爆（面具头像给 320） */
+export async function readCoverFile(file: File, max = 900): Promise<string> {
     const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
@@ -137,7 +143,6 @@ async function readCoverFile(file: File): Promise<string> {
         el.onerror = () => reject(new Error("图片解码失败"));
         el.src = dataUrl;
     });
-    const max = 900;
     const scale = Math.min(1, max / Math.max(img.width, img.height));
     if (scale >= 1 && dataUrl.length < 400_000) return dataUrl;
     const canvas = document.createElement("canvas");
@@ -147,12 +152,72 @@ async function readCoverFile(file: File): Promise<string> {
     return canvas.toDataURL("image/jpeg", 0.85);
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("读取图片失败"));
+        reader.readAsDataURL(blob);
+    });
+}
+
+/** 面具头像上限：圆头像用不着大图 */
+const PERSONA_AVATAR_MAX = 320;
+
+/**
+ * 设置里的 user 头像搬过来：本身就小的 dataURL 原样用，太大的压一遍；
+ * 网址头像（http）原样留着，跨域图画不进 canvas，也没必要压
+ */
+async function takeIdentityAvatar(src: string | undefined): Promise<string> {
+    if (!src) return "";
+    if (!src.startsWith("data:") || src.length < 160_000) return src;
+    try {
+        const blob = await (await fetch(src)).blob();
+        return await readCoverFile(new File([blob], "avatar", { type: blob.type }), PERSONA_AVATAR_MAX);
+    } catch {
+        return src;
+    }
+}
+
+/** 设置里的 user 人设 → 面具的人设正文（名字走「你的名字」那一栏，正文里不重复） */
+function personaContentFromIdentity(identity: UserIdentity): string {
+    return [
+        identity.gender && identity.gender !== "保密" ? `性别：${identity.gender}` : "",
+        identity.age ? `年龄：${identity.age}` : "",
+        identity.occupation ? `职业：${identity.occupation}` : "",
+        identity.bio ? `简介：${identity.bio}` : "",
+        identity.customSettings?.trim() ?? "",
+    ].filter(Boolean).join("\n");
+}
+
 type EditorProps = {
     kind: MixMaterialKind;
     initial?: MixMaterial;
     onSave: (material: MixMaterial) => void;
     onCancel: () => void;
+    /** 标题旁 ⓘ 的开合（MixGuideToggle）。传了就在说明模块上标 data-fold，美化可以据此把说明收进 ⓘ；
+     *  不传就不标，说明照常摊开 */
+    guideOpen?: boolean;
 };
+
+/** 编辑弹窗标题旁的 ⓘ。默认不出现（mixology.css 里 display: none），说明模块照常摊在表单最上面；
+ *  给美化留的口子：把 .mix-guide-toggle 显示出来、再藏掉 .mix-guide[data-fold="closed"]，
+ *  说明就收进 ⓘ 里，点一下展开、再点收起 */
+export function MixGuideToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+    return (
+        <button
+            type="button"
+            className="mix-title-info mix-guide-toggle"
+            data-on={open ? "true" : undefined}
+            aria-expanded={open}
+            aria-label="填写说明"
+            title="填写说明"
+            onClick={onToggle}
+        >
+            <Info size={15} />
+        </button>
+    );
+}
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
     return (
@@ -166,7 +231,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
     );
 }
 
-export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorProps) {
+export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }: EditorProps) {
     const isCharacter = kind === "character";
     const initialCard = isCharacter && initial?.kind === "character" ? (initial as MixCharacterCard) : null;
 
@@ -260,7 +325,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
         const badIndexes: number[] = [];
         rules.forEach((rule, i) => {
             if (!rule.find) return;
-            try { new RegExp(rule.find, "g"); } catch { badIndexes.push(i); }
+            try { new RegExp(rule.find, mixFilterFlags(rule)); } catch { badIndexes.push(i); }
         });
         const result = filterSample
             ? applyMixFilterRules(applyMixFilterRules(filterSample, rules, "context"), rules, "display")
@@ -288,14 +353,106 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
         return Math.max(0, all.size - tags.length);
     }, [tagsText, tags.length]);
 
+    // 面具头像：选了图先进裁剪框（和设置里 user 头像同一个），框里的部分就是头像
+    const [avatarCropFile, setAvatarCropFile] = useState<File | null>(null);
     const handleCoverFile = async (file: File | undefined) => {
         if (!file) return;
+        if (kind === "persona") {
+            setAvatarCropFile(file);
+            return;
+        }
         try {
             setCover(await readCoverFile(file));
         } catch {
             setError("封面图读取失败，请换一张试试。");
         }
     };
+
+    // 面具：从设置里的 user 人设复制一份过来。复制完就是这件面具自己的，
+    // 在这里改不会动设置里那份，设置里再改也不会同步过来
+    const [identityPickOpen, setIdentityPickOpen] = useState(false);
+    const [identities, setIdentities] = useState<UserIdentity[]>([]);
+    const [identityOverwrite, setIdentityOverwrite] = useState<UserIdentity | null>(null);
+    const applyIdentity = async (identity: UserIdentity) => {
+        setIdentityOverwrite(null);
+        setIdentityPickOpen(false);
+        const identityName = identity.name.trim();
+        if (identityName) setName(identityName);
+        setPersonaUserName(identityName);
+        setHook((identity.bio ?? "").split("\n")[0].trim().slice(0, 60));
+        setContent(personaContentFromIdentity(identity));
+        setCover(await takeIdentityAvatar(identity.avatarUrl));
+        setError("");
+    };
+    const pickIdentity = (identity: UserIdentity) => {
+        const filled = name.trim() || hook.trim() || content.trim() || personaUserName.trim() || cover;
+        if (filled) setIdentityOverwrite(identity);
+        else void applyIdentity(identity);
+    };
+
+    // 基底 / 风味 / 杯型 / 苦精 / 小票：从世界书挑条目。跟着更新时存关联，正文（小票是契约）显示世界书里现在的、不能直接改
+    const worldbookKind = MIX_WORLDBOOK_KINDS.includes(kind);
+    const [worldbookLink, setWorldbookLink] = useState<MixWorldbookLink | null>(
+        initial && "worldbookLink" in initial ? initial.worldbookLink ?? null : null,
+    );
+    const [worldbookPickOpen, setWorldbookPickOpen] = useState(false);
+    const [worldbookOverwrite, setWorldbookOverwrite] = useState<MixWorldbookPick | null>(null);
+    const worldbookState = useMemo(() => (worldbookLink ? readMixWorldbookLink(worldbookLink) : null), [worldbookLink]);
+    // 跟着更新时框里显示的：世界书里现拼的；书没了就是存着的那份
+    const linkedText = worldbookLink ? worldbookState?.text ?? (kind === "ticket" ? contract : content) : null;
+    const contentShown = kind === "ticket" ? content : linkedText ?? content;
+    const contractShown = kind === "ticket" ? linkedText ?? contract : contract;
+    const applyWorldbook = (pick: MixWorldbookPick) => {
+        setWorldbookOverwrite(null);
+        setWorldbookPickOpen(false);
+        if (kind === "ticket") setContract(pick.text);
+        else setContent(pick.text);
+        setWorldbookLink(pick.follow ? { bookId: pick.book.id, bookName: pick.book.name, entryUids: pick.uids } : null);
+        if (!name.trim()) setName(pick.title);
+        setError("");
+    };
+    const importWorldbook = (pick: MixWorldbookPick) => {
+        // 已经连着世界书时是「重新挑条目」，框里本来就是世界书的，不用问
+        const current = kind === "ticket" ? contract : content;
+        if (current.trim() && !worldbookLink) setWorldbookOverwrite(pick);
+        else applyWorldbook(pick);
+    };
+    /** 断开：框里留下现在这份，之后就是这件材料自己的 */
+    const unlinkWorldbook = () => {
+        if (linkedText !== null) {
+            if (kind === "ticket") setContract(linkedText);
+            else setContent(linkedText);
+        }
+        setWorldbookLink(null);
+    };
+    const worldbookCard = worldbookKind ? (
+        worldbookLink ? (
+            <div className="mix-wb-link">
+                <div className="mix-wb-link-text">
+                    <b><Link2 size={13} /> 跟着世界书「{worldbookState?.bookName || worldbookLink.bookName}」更新</b>
+                    <small>
+                        {worldbookState?.bookGone
+                            ? "这本世界书已经删了，用的是上次存下的内容。"
+                            : worldbookState?.text === null
+                                ? "挑的条目都被删了，用的是上次存下的内容。"
+                                : `${worldbookLink.entryUids.length - (worldbookState?.missing ?? 0)} 条条目，在世界书里改，这里跟着变${worldbookState?.missing ? `；有 ${worldbookState.missing} 条已经删了` : ""}。`}
+                    </small>
+                </div>
+                <div className="mix-wb-link-actions">
+                    <button type="button" className="mix-dock-chip" onClick={() => setWorldbookPickOpen(true)}>重新挑条目</button>
+                    <button type="button" className="mix-dock-chip" onClick={unlinkWorldbook}>断开，改成自己的</button>
+                </div>
+            </div>
+        ) : (
+            <button type="button" className="mix-pill-btn mix-persona-import" onClick={() => setWorldbookPickOpen(true)}>
+                <Library size={14} />
+                从世界书导入条目
+            </button>
+        )
+    ) : null;
+
+    // 滤网：从设置里的正则挑几条复制过来，接在现有规则后面
+    const [regexPickOpen, setRegexPickOpen] = useState(false);
 
     const formValues = { baseInfo, personality, appearance, background, worldview, cognition, relations, plot, extra };
 
@@ -351,8 +508,10 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
             hook: hook.trim() || undefined,
             author: initial?.author,
             tags: tags.length ? tags : undefined,
-            // 只有角色卡收封面：其余种类连老材料残留的 cover 也在这一步洗掉
-            cover: isCharacter ? cover || undefined : undefined,
+            // 只有角色卡收封面、面具收头像：其余种类连老材料残留的 cover 也在这一步洗掉
+            cover: isCharacter || kind === "persona" ? cover || undefined : undefined,
+            // 默认生效条件只从文件里来，编辑器里没有这一栏：改别的字段时原样带着，别洗掉
+            defaultWhen: initial?.defaultWhen,
             createdAt: initial?.createdAt ?? Date.now(),
             updatedAt: Date.now(),
         };
@@ -397,14 +556,14 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
             return;
         }
         if (kind === "ticket") {
-            if (!contract.trim() || !renderHtml.trim()) {
+            if (!contractShown.trim() || !renderHtml.trim()) {
                 setError("小票需要同时写「输出契约」和「渲染代码」。");
                 return;
             }
             const cleanVars = vars
                 .map((v) => ({ name: v.name.trim(), initial: v.initial?.trim() || undefined }))
                 .filter((v, i, all) => v.name && all.findIndex((x) => x.name === v.name) === i);
-            onSave({ ...meta, kind: "ticket", contract: contract.trim(), renderHtml, previewRaw: previewRaw.trim() || undefined, vars: cleanVars.length ? cleanVars : undefined, historyFeed: historyFeed !== "latest" ? historyFeed : undefined });
+            onSave({ ...meta, kind: "ticket", contract: contractShown.trim(), worldbookLink: worldbookLink ?? undefined, renderHtml, previewRaw: previewRaw.trim() || undefined, vars: cleanVars.length ? cleanVars : undefined, historyFeed: historyFeed !== "latest" ? historyFeed : undefined });
             return;
         }
         if (kind === "mechanism") {
@@ -454,13 +613,13 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
         }
         if (kind === "filter") {
             const cleaned = rules
-                .map((r) => ({ find: r.find.trim(), replace: r.replace, mode: r.mode }))
+                .map((r) => ({ find: r.find.trim(), replace: r.replace, mode: r.mode, ...(r.flags ? { flags: r.flags } : {}) }))
                 .filter((r) => r.find);
             if (!cleaned.length) {
                 setError("滤网至少要有一条查找不为空的规则。");
                 return;
             }
-            const bad = cleaned.findIndex((r) => { try { new RegExp(r.find, "g"); return false; } catch { return true; } });
+            const bad = cleaned.findIndex((r) => { try { new RegExp(r.find, mixFilterFlags(r)); return false; } catch { return true; } });
             if (bad >= 0) {
                 setError(`第 ${bad + 1} 条规则的正则写法有误，先在下面试跑区改对再保存。`);
                 return;
@@ -468,7 +627,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
             onSave({ ...meta, kind: "filter", rules: cleaned });
             return;
         }
-        if (!content.trim()) {
+        if (!contentShown.trim()) {
             setError(`${MIX_KIND_LABELS[kind]}的内容不能为空。`);
             return;
         }
@@ -483,7 +642,8 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
         onSave({
             ...meta,
             kind,
-            content: content.trim(),
+            content: contentShown.trim(),
+            ...(worldbookKind && worldbookLink ? { worldbookLink } : {}),
             ...(kind === "preface" ? { sectionTitles: cleanedTitles } : {}),
         } as MixTextMaterial);
     };
@@ -492,7 +652,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
 
     return (
         <div>
-            <div className="mix-guide">
+            <div className="mix-guide" data-fold={guideOpen === undefined ? undefined : guideOpen ? "open" : "closed"}>
                 <div className="mix-guide-what">{guide.what}</div>
                 <div className="mix-guide-where">{guide.where}</div>
                 {HEADING_NOTE_KINDS.includes(kind) ? <div className="mix-guide-level">{HEADING_NOTE}</div> : null}
@@ -508,10 +668,50 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
                     </button>
                 </div>
             </div>
+            {kind === "persona" ? (
+                <button
+                    type="button"
+                    className="mix-pill-btn mix-persona-import"
+                    onClick={() => { setIdentities(loadUserIdentities()); setIdentityPickOpen(true); }}
+                >
+                    <UserRound size={14} />
+                    从设置里的 user 人设导入
+                </button>
+            ) : null}
+            {kind === "persona" ? (
+                <Field label="头像" hint="选填，局里暂时不显示，留给美化用">
+                    <div className="mix-cover-picker">
+                        <div className="mix-persona-avatar-preview">
+                            <MixKindAvatar kind="persona" avatar={cover || undefined} size={22} avatarSize={44} />
+                        </div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                            <button type="button" className="mix-pill-btn" onClick={() => fileRef.current?.click()}>{cover ? "换一张" : "选择图片"}</button>
+                            {cover ? (
+                                <button type="button" className="mix-pill-btn" data-tone="ghost" onClick={() => setCover("")}>移除</button>
+                            ) : null}
+                        </div>
+                        <input
+                            ref={fileRef}
+                            type="file"
+                            accept="image/*"
+                            style={{ display: "none" }}
+                            onChange={(e) => { void handleCoverFile(e.target.files?.[0]); e.target.value = ""; }}
+                        />
+                    </div>
+                </Field>
+            ) : null}
+            {/* 从世界书 / 正则拿内容的入口和面具导入一样放在名称上面；跟着世界书时这里是那张关联卡 */}
+            {worldbookCard}
+            {kind === "filter" ? (
+                <button type="button" className="mix-pill-btn mix-persona-import" onClick={() => setRegexPickOpen(true)}>
+                    <Regex size={14} />
+                    从正则导入条目
+                </button>
+            ) : null}
             <Field label={isCharacter ? "角色名" : "名称"} hint="必填">
                 <input className="mix-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={isCharacter ? "角色叫什么，就是提示词里的 {{char}}" : `给这件${MIX_KIND_LABELS[kind]}起个名，方便自己在吧台认出来`} />
             </Field>
-            <Field label="一句话介绍">
+            <Field label="简介">
                 <input className="mix-input" value={hook} onChange={(e) => setHook(e.target.value)} placeholder="一句话说清它的特点，会显示在卡片上" />
             </Field>
             <Field label="标签" hint={`最多 ${MIX_TAG_MAX} 个`}>
@@ -712,15 +912,19 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
                 </>
             ) : null}
             {kind === "preface" || kind === "base" || kind === "flavor" || kind === "glass" || kind === "strength" || kind === "checklist" ? (
-                <Field label={TEXT_FIELD_COPY[kind].label} hint="必填，可用 {{char}} / {{user}}">
-                    <textarea
-                        className="mix-textarea"
-                        style={{ minHeight: 170 }}
-                        value={content}
-                        onChange={(e) => setContent(e.target.value)}
-                        placeholder={TEXT_FIELD_COPY[kind].placeholder}
-                    />
-                </Field>
+                <>
+                    <Field label={TEXT_FIELD_COPY[kind].label} hint={worldbookLink ? "跟着世界书，要改去世界书里改" : "必填，可用 {{char}} / {{user}}"}>
+                        <textarea
+                            className="mix-textarea"
+                            style={{ minHeight: 170 }}
+                            value={contentShown}
+                            readOnly={Boolean(worldbookLink)}
+                            data-linked={worldbookLink ? "true" : undefined}
+                            onChange={(e) => setContent(e.target.value)}
+                            placeholder={TEXT_FIELD_COPY[kind].placeholder}
+                        />
+                    </Field>
+                </>
             ) : null}
             {kind === "preface" ? (
                 <Field label="自定义分段标题" hint="选填，让各段标题的措辞贴合序言的基调；留空的用默认。提示词里的交叉引用会跟着换">
@@ -739,11 +943,13 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
             ) : null}
             {kind === "ticket" ? (
                 <>
-                    <Field label="输出契约" hint="必填，告诉 AI 每轮报哪些数据、按什么格式报">
+                    <Field label="输出契约" hint={worldbookLink ? "跟着世界书，要改去世界书里改" : "必填，告诉 AI 每轮报哪些数据、按什么格式报"}>
                         <textarea
                             className="mix-textarea"
                             style={{ minHeight: 130 }}
-                            value={contract}
+                            value={contractShown}
+                            readOnly={Boolean(worldbookLink)}
+                            data-linked={worldbookLink ? "true" : undefined}
                             onChange={(e) => setContract(e.target.value)}
                             placeholder={"例：\n每轮按下面的分组逐行报告，键名不变：\n【核心】\n好感度: 0-100 整数，括号里注变化与原因，如 62（+3，替我挡了酒）\n关系阶段: 陌生/试探/靠近/纠缠 之一\n【他此刻】\n动作神态: 带细节的完整句，写到小动作\n衣着: 具体到单品与状态\n内心OS: 第一人称一句，20~40 字，可带吐槽\n【小节】\n今日流言: 两三句成段的八卦或传闻"}
                         />
@@ -968,41 +1174,50 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
                     <Field label="清洗规则" hint="从上到下依次执行；查找是 JS 正则（自动带 g），替换可用 $1 引用捕获组，留空即删除">
                         <div className="mix-example-list">
                             {rules.map((rule, i) => (
+                                // 一条规则一张整宽的卡：顶上一行是第几条 + 作用方式 + 删除，下面查找、替换各占一整行
                                 <div className="mix-filter-rule" key={i} data-bad={filterTest.badIndexes.includes(i) ? "true" : undefined}>
-                                    <div className="mix-filter-rule-main">
+                                    <div className="mix-filter-rule-head">
+                                        <span className="mix-filter-rule-no">规则 {i + 1}</span>
+                                        <button
+                                            type="button"
+                                            className="mix-filter-mode"
+                                            data-mode={rule.mode}
+                                            onClick={() => setRules((prev) => prev.map((r, idx) => (idx === i ? { ...r, mode: r.mode === "display" ? "context" : "display" } : r)))}
+                                            title="仅显示：存原文，渲染时替换，全部历史即时生效；进上下文：入库前清洗，发回模型的历史也是洗过的，只对新回复生效"
+                                        >
+                                            {rule.mode === "display" ? "仅显示" : "进上下文"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="mix-icon-btn"
+                                            onClick={() => setRules((prev) => prev.filter((_, idx) => idx !== i))}
+                                            aria-label="删除这条规则"
+                                        >
+                                            <Trash2 size={15} />
+                                        </button>
+                                    </div>
+                                    <label className="mix-filter-rule-field">
+                                        <span>查找</span>
                                         <input
                                             className="mix-input"
                                             data-code="true"
                                             value={rule.find}
                                             onChange={(e) => setRules((prev) => prev.map((r, idx) => (idx === i ? { ...r, find: e.target.value } : r)))}
-                                            placeholder="查找（正则），例：\*\*|——+"
+                                            placeholder="正则，例：\*\*|——+"
                                         />
+                                    </label>
+                                    <label className="mix-filter-rule-field">
+                                        <span>替换</span>
                                         <input
                                             className="mix-input"
                                             data-code="true"
                                             value={rule.replace}
                                             onChange={(e) => setRules((prev) => prev.map((r, idx) => (idx === i ? { ...r, replace: e.target.value } : r)))}
-                                            placeholder="替换为（留空=删除）"
+                                            placeholder="留空 = 删除"
                                         />
-                                        {filterTest.badIndexes.includes(i) ? <div className="mix-filter-rule-bad">正则写法有误，这条不会生效</div> : null}
-                                    </div>
-                                    <button
-                                        type="button"
-                                        className="mix-filter-mode"
-                                        data-mode={rule.mode}
-                                        onClick={() => setRules((prev) => prev.map((r, idx) => (idx === i ? { ...r, mode: r.mode === "display" ? "context" : "display" } : r)))}
-                                        title="仅显示：存原文，渲染时替换，全部历史即时生效；进上下文：入库前清洗，发回模型的历史也是洗过的，只对新回复生效"
-                                    >
-                                        {rule.mode === "display" ? "仅显示" : "进上下文"}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="mix-icon-btn"
-                                        onClick={() => setRules((prev) => prev.filter((_, idx) => idx !== i))}
-                                        aria-label="删除这条规则"
-                                    >
-                                        <Trash2 size={15} />
-                                    </button>
+                                    </label>
+                                    {rule.flags ? <div className="mix-filter-rule-flags">另带标志 {rule.flags.split("").join(" ")}（从正则带过来的）</div> : null}
+                                    {filterTest.badIndexes.includes(i) ? <div className="mix-filter-rule-bad">正则写法有误，这条不会生效</div> : null}
                                 </div>
                             ))}
                             <button
@@ -1030,6 +1245,90 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel }: EditorPro
             ) : null}
             {structureOpen ? inOverlay(<MixStructureSheet highlight={kind} onClose={() => setStructureOpen(false)} />) : null}
             {craftOpen ? inOverlay(<MixCraftSheet kind={kind} onClose={() => setCraftOpen(false)} />) : null}
+            {avatarCropFile ? inOverlay(
+                <div className="mix-float-skin" style={{ display: "contents" }}>
+                    <AvatarCropDialog
+                        title={`${name.trim() || "面具"}的头像`}
+                        currentUrl={cover || null}
+                        canReset={false}
+                        initialFile={avatarCropFile}
+                        onSave={async (blob) => {
+                            setCover(await blobToDataUrl(blob));
+                            setAvatarCropFile(null);
+                            setError("");
+                        }}
+                        onClose={() => setAvatarCropFile(null)}
+                    />
+                </div>,
+            ) : null}
+            {identityPickOpen ? inOverlay(
+                <div className="mix-sheet-mask" onClick={() => setIdentityPickOpen(false)}>
+                    <div className="mix-sheet" onClick={(e) => e.stopPropagation()}>
+                        <div className="mix-sheet-head">
+                            <div className="mix-sheet-title">从 user 人设导入</div>
+                            <button type="button" className="mix-icon-btn" onClick={() => setIdentityPickOpen(false)} aria-label="关闭"><X size={18} /></button>
+                        </div>
+                        <div className="mix-sheet-body">
+                            <div className="mix-struct-note">复制一份过来填好名称、介绍、人设和头像。之后在这里改只改这件面具，不动设置里的 user 人设。</div>
+                            {identities.length === 0 ? (
+                                <div className="mix-empty">设置里还没有 user 人设。</div>
+                            ) : (
+                                <div className="mix-identity-list">
+                                    {identities.map((identity) => {
+                                        const facts = [
+                                            identity.gender && identity.gender !== "保密" ? identity.gender : "",
+                                            identity.age ? `${identity.age} 岁` : "",
+                                            identity.occupation,
+                                        ].filter(Boolean).join(" · ");
+                                        return (
+                                            <button type="button" className="mix-identity-row" onClick={() => pickIdentity(identity)} key={identity.id}>
+                                                <AuthorAvatar name={identity.name} avatar={identity.avatarUrl} size={40} />
+                                                <span className="mix-identity-text">
+                                                    <b>{identity.name || "未命名"}{identity.note ? <em>（{identity.note}）</em> : null}</b>
+                                                    <small>{facts || identity.bio || "没有填资料"}</small>
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>,
+            ) : null}
+            {worldbookPickOpen ? inOverlay(
+                <MixWorldbookPicker initial={worldbookLink} onImport={importWorldbook} onClose={() => setWorldbookPickOpen(false)} />,
+            ) : null}
+            {worldbookOverwrite ? inOverlay(
+                <MixConfirm
+                    title="用世界书的条目覆盖？"
+                    body={`现在写的${kind === "ticket" ? "输出契约" : "内容"}会换成挑中的 ${worldbookOverwrite.uids.length} 条条目${worldbookOverwrite.follow ? "，之后跟着世界书更新" : ""}。`}
+                    confirmText="覆盖"
+                    onConfirm={() => applyWorldbook(worldbookOverwrite)}
+                    onCancel={() => setWorldbookOverwrite(null)}
+                />,
+            ) : null}
+            {regexPickOpen ? inOverlay(
+                <MixRegexPicker
+                    onClose={() => setRegexPickOpen(false)}
+                    onImport={({ group, rules: picked }) => {
+                        setRegexPickOpen(false);
+                        // 空着的规则行（新建时默认那条）去掉，导入的接在后面
+                        setRules((prev) => [...prev.filter((r) => r.find.trim() || r.replace), ...picked.map(mixFilterRuleFromRegex)]);
+                        if (!name.trim()) setName(group.name);
+                        setError("");
+                    }}
+                />,
+            ) : null}
+            {identityOverwrite ? inOverlay(
+                <MixConfirm
+                    title={`用「${identityOverwrite.name || "未命名"}」覆盖？`}
+                    body="现在填的名称、简介、你的名字、用户人设和头像会换成这份 user 人设的内容；标签不动。"
+                    confirmText="覆盖"
+                    onConfirm={() => { void applyIdentity(identityOverwrite); }}
+                    onCancel={() => setIdentityOverwrite(null)}
+                />,
+            ) : null}
             {modeConfirm ? inOverlay(
                 <MixConfirm
                     title="切回分框填写？"
