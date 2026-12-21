@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect, useRef, useContext, useCallback } from "react";
-import { Plus, BookOpen, Trash2, Upload, Download, ChevronLeft, AlertCircle, Maximize2, Replace, Copy, Folder, FolderPlus, FolderInput, Pencil, Check, Pin } from "lucide-react";
+import { Plus, BookOpen, Trash2, Upload, Download, ChevronLeft, AlertCircle, Maximize2, Replace, Copy, Folder, FolderPlus, FolderInput, Pencil, Check, Pin, ArrowRightLeft, Ellipsis } from "lucide-react";
 import {
+    ensureSettingsStorageHydrated,
     loadWorldBooks,
     saveWorldBooks,
     createWorldBook,
@@ -29,6 +30,7 @@ import { SettingsContext } from "../phone-settings-app";
 import { useLongPressReorder } from "./use-long-press-reorder";
 import { BottomSheet, ConfirmDialog, ContentDialog, TextExpandModal } from "@/components/ui/modal";
 import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
+import { StickyAddEntryBar, scrollNewEntryBelowHeader } from "./add-entry-bar";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 
 export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {}) {
@@ -64,6 +66,18 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         setFolders(loadWorldBookFolders());
         setRootOrder(loadWorldBookRootOrder());
         setIsLoaded(true);
+    }, []);
+
+    // 数据比页面晚读完、或者上次没读出来这次重读成功了：按读到的刷新，不然一直显示 0 本
+    useEffect(() => {
+        const refreshBooks = () => {
+            const loaded = loadWorldBooks();
+            setBooks(loaded);
+            setActiveBookId(current => current && loaded.some(book => book.id === current) ? current : loaded[0]?.id || "");
+        };
+        window.addEventListener("settings-worldbooks-updated", refreshBooks);
+        void ensureSettingsStorageHydrated();
+        return () => window.removeEventListener("settings-worldbooks-updated", refreshBooks);
     }, []);
 
     const persist = useCallback((newBooks: WorldBookConfig[]) => {
@@ -450,7 +464,7 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
 
     const visibleEntries = activeBook?.entries || [];
 
-    // ── 条目左滑操作（微信式：左滑露出「新增/删除」） ──
+    // ── 条目左滑操作（微信式：左滑露出「复制/移动/更多/删除」） ──
     const swipe = useSwipeActions();
 
     const makeNewEntry = (): WorldBookEntry => ({
@@ -474,23 +488,42 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         const newEntry = makeNewEntry();
         updateBook(activeBook.id, { entries: [newEntry, ...(activeBook.entries || [])] });
         setEditingUid(newEntry.uid);
+        // 新条目在列表最上面：自动滚过去，停在顶栏下面
+        scrollNewEntryBelowHeader(wbContainerRef.current, newEntry.uid);
     };
 
-    const insertEntryAfter = (afterUid: string) => {
+    // ── 左滑「复制 / 移动 / 更多 / 删除」，替换和导出收进「更多」 ──
+    const [moveEntryUid, setMoveEntryUid] = useState<string | null>(null);
+    const [moreEntryUid, setMoreEntryUid] = useState<string | null>(null);
+
+    const duplicateEntry = (entry: WorldBookEntry) => {
         if (!activeBook) return;
-        const newEntry = makeNewEntry();
+        const copy: WorldBookEntry = {
+            ...(JSON.parse(JSON.stringify(entry)) as WorldBookEntry),
+            uid: `wb-entry-${Date.now()}`,
+            comment: `${entry.comment || "(未设置名称)"} 副本`,
+        };
         const entries = [...(activeBook.entries || [])];
-        const idx = entries.findIndex(e => e.uid === afterUid);
-        if (idx >= 0) entries.splice(idx + 1, 0, newEntry);
-        else entries.push(newEntry);
+        const idx = entries.findIndex(e => e.uid === entry.uid);
+        entries.splice(idx < 0 ? entries.length : idx + 1, 0, copy);
         updateBook(activeBook.id, { entries });
-        swipe.close();
-        setEditingUid(newEntry.uid);
-        window.setTimeout(() => {
-            wbContainerRef.current
-                ?.querySelector(`[data-swipe-id="${CSS.escape(newEntry.uid)}"]`)
-                ?.scrollIntoView({ behavior: "smooth", block: "center" });
-        }, 80);
+    };
+
+    // 移到别的世界书：放在那本的最后；uid 撞了就换一个
+    const moveEntryToBook = (uid: string, targetBookId: string) => {
+        if (!activeBook || targetBookId === activeBook.id) return;
+        const entry = activeBook.entries?.find(e => e.uid === uid);
+        if (!entry) return;
+        const now = Date.now();
+        persist(books.map(b => {
+            if (b.id === activeBook.id) return { ...b, entries: (b.entries || []).filter(e => e.uid !== uid), updatedAt: now };
+            if (b.id === targetBookId) {
+                const clash = (b.entries || []).some(e => e.uid === uid);
+                return { ...b, entries: [...(b.entries || []), clash ? { ...entry, uid: `wb-entry-${now}` } : entry], updatedAt: now };
+            }
+            return b;
+        }));
+        if (editingUid === uid) setEditingUid(null);
     };
 
     // ── 条目级导入/导出（左滑「替换/导出」+ 底部「添加条目」菜单） ──
@@ -884,49 +917,19 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                                                 disabled={isEditing}
                                                 actions={
                                                     <>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="insert"
-                                                            onClick={() => insertEntryAfter(entry.uid)}
-                                                        >
-                                                            <Plus size={18} strokeWidth={2} />
-                                                            <span>新增</span>
+                                                        <button type="button" className="ui-swipe-action" data-variant="copy" onClick={() => { duplicateEntry(entry); swipe.close(); }}>
+                                                            <Copy size={18} strokeWidth={2} />
+                                                            <span>复制</span>
                                                         </button>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="replace"
-                                                            onClick={() => {
-                                                                entryImportModeRef.current = { mode: "replace", uid: entry.uid };
-                                                                entryFileInputRef.current?.click();
-                                                                swipe.close();
-                                                            }}
-                                                        >
-                                                            <Replace size={18} strokeWidth={2} />
-                                                            <span>替换</span>
+                                                        <button type="button" className="ui-swipe-action" data-variant="move" onClick={() => { setMoveEntryUid(entry.uid); swipe.close(); }}>
+                                                            <ArrowRightLeft size={18} strokeWidth={2} />
+                                                            <span>移动</span>
                                                         </button>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="export"
-                                                            onClick={() => {
-                                                                exportEntry(entry);
-                                                                swipe.close();
-                                                            }}
-                                                        >
-                                                            <Download size={18} strokeWidth={2} />
-                                                            <span>导出</span>
+                                                        <button type="button" className="ui-swipe-action" data-variant="more" onClick={() => { setMoreEntryUid(entry.uid); swipe.close(); }}>
+                                                            <Ellipsis size={18} strokeWidth={2} />
+                                                            <span>更多</span>
                                                         </button>
-                                                        <button
-                                                            type="button"
-                                                            className="ui-swipe-action"
-                                                            data-variant="delete"
-                                                            onClick={() => {
-                                                                setConfirmDeleteTarget({ type: 'entry', id: entry.uid });
-                                                                swipe.close();
-                                                            }}
-                                                        >
+                                                        <button type="button" className="ui-swipe-action" data-variant="delete" onClick={() => { setConfirmDeleteTarget({ type: 'entry', id: entry.uid }); swipe.close(); }}>
                                                             <Trash2 size={18} strokeWidth={2} />
                                                             <span>删除</span>
                                                         </button>
@@ -1123,14 +1126,7 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                                 )}
                             </div>
 
-                            <button
-                                type="button"
-                                onClick={() => setAddEntryMenuOpen(true)}
-                                className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[20px] bg-black px-4 text-xs font-bold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-95 focus:outline-none"
-                            >
-                                <Plus size={15} strokeWidth={1.8} />
-                                添加条目
-                            </button>
+                            <StickyAddEntryBar onClick={() => setAddEntryMenuOpen(true)} />
                             </div>
                         </div>
                     )}
@@ -1290,6 +1286,54 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                     </div>
                 </BottomSheet>
             )}
+
+            {moveEntryUid && activeBook && (() => {
+                const entry = activeBook.entries?.find(e => e.uid === moveEntryUid);
+                if (!entry) return null;
+                const targets = books.filter(b => b.id !== activeBook.id);
+                const folderName = (book: WorldBookConfig) => folders.find(f => f.id === book.folderId)?.name;
+                return (
+                    <BottomSheet title="移动到" onClose={() => setMoveEntryUid(null)}>
+                        {targets.length === 0 ? (
+                            <div className="menu-desc text-center py-6">还没有别的世界书</div>
+                        ) : (
+                            <div className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
+                                {targets.map(book => (
+                                    <button
+                                        key={book.id}
+                                        type="button"
+                                        className="binding-sheet-option"
+                                        onClick={() => {
+                                            moveEntryToBook(entry.uid, book.id);
+                                            setMoveEntryUid(null);
+                                        }}
+                                    >
+                                        <span className="binding-sheet-option-text">{book.name}</span>
+                                        <span className="binding-sheet-option-meta">{[folderName(book), `${book.entries?.length || 0} 条`].filter(Boolean).join(" · ")}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </BottomSheet>
+                );
+            })()}
+
+            {moreEntryUid && activeBook && (() => {
+                const entry = activeBook.entries?.find(e => e.uid === moreEntryUid);
+                if (!entry) return null;
+                return (
+                    <BottomSheet title={entry.comment || "(未设置名称)"} onClose={() => setMoreEntryUid(null)}>
+                        <div className="flex flex-col gap-2">
+                            <button type="button" className="ui-btn ui-btn-outline w-full" onClick={() => { setMoreEntryUid(null); entryImportModeRef.current = { mode: "replace", uid: entry.uid }; entryFileInputRef.current?.click(); }}>
+                                <Replace size={16} /> 用 JSON 替换
+                            </button>
+                            <button type="button" className="ui-btn ui-btn-outline w-full" onClick={() => { setMoreEntryUid(null); exportEntry(entry); }}>
+                                <Download size={16} /> 导出这条
+                            </button>
+                        </div>
+                    </BottomSheet>
+                );
+            })()}
 
             {expandUid && (() => {
                 const entry = activeBook?.entries?.find(e => e.uid === expandUid);

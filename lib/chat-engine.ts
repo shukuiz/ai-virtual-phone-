@@ -33,9 +33,12 @@ import {
     loadWorldBooks,
     loadRegexes,
     resolveUserIdentity,
+    resolveUserIdentities,
+    joinUserIdentityNames,
 } from "./settings-storage";
 import { assemblePromptPayload, applyOutputRegex, type LLMMessage, type LLMContentPart } from "./llm-prompt-assembler";
 import { MacroEngine, postProcessTrim } from "./macro-engine";
+import { createUserThoughtRunAttacher, loadUserThoughtPrompts } from "./user-thought";
 import { getStatusRegionConfig, resolveStatusRegionSection, resolveStatusRegionExampleLine, resolveStatusRegionComposition, resolveStatusRegionFullExample } from "./chat-status-region";
 import {
     buildProviderDebugMessages,
@@ -88,8 +91,10 @@ import {
     resolveBilingualPrompt,
 } from "./bilingual-prompt-defaults";
 import { parseOfflineResponse, extractThinkingTag, type ParsedOfflineResponse } from "./chat-offline-storage";
+import { buildChatFanwaiRequestText, CHAT_FANWAI_CONTINUE_TEXT } from "./chat-fanwai";
 import { throwIfAborted } from "./abort-utils";
 import { armShortcutContinuation, SHORTCUT_VISION_OFF_NOTE, type ShortcutContinuationHandle, type ShortcutContinuationStyle } from "./shortcut-continuation-client";
+import { formatQuickReactionsForPrompt } from "./chat-reactions";
 
 
 
@@ -359,6 +364,8 @@ type ChatPromptBuildOptions = {
     promptProfile?: CustomAppPromptProfile;
     extraWorldBookIds?: string[];
     worldBookActivationContext?: string;
+    /** 不在聊天记录里、但也该拿来触发世界书和找记忆的文字（聊天番外的指令和之前的番外） */
+    extraActivationText?: string;
     activateAllWorldBooks?: boolean;
     toolsAllowed?: boolean;
     forceEnableTools?: boolean;
@@ -825,6 +832,11 @@ export async function sendLLMStreamRequest(
         /** 替哪个角色生成（宿主知道时填）：插件 hook 据此判断权限，比如日历谁能看 */
         characterId?: string;
         signal?: AbortSignal;
+        /**
+         * 按「多久没动静」算超时（毫秒）：每来一段正文或思维链就重新计时，只要还在往外写就不会断。
+         * 不填照旧是从发出请求起一共 500 秒。
+         */
+        idleTimeoutMs?: number;
     },
     callbacks?: ChatCompletionStreamCallbacks,
 ): Promise<ChatCompletionStreamResult> {
@@ -843,7 +855,14 @@ export async function sendLLMStreamRequest(
     const request = buildProviderRequest(config, effectivePreset, requestMessages, { stream: true });
     publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
     const llmAbort = new AbortController();
-    const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
+    const idleMs = options?.idleTimeoutMs && options.idleTimeoutMs > 0 ? options.idleTimeoutMs : 0;
+    const timeoutMs = idleMs || 500_000;
+    let llmTimeout = setTimeout(() => llmAbort.abort(), timeoutMs);
+    // 按没动静算的时候：来一段就重新计时
+    const bumpTimeout = idleMs ? () => {
+        clearTimeout(llmTimeout);
+        llmTimeout = setTimeout(() => llmAbort.abort(), idleMs);
+    } : () => {};
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
@@ -858,7 +877,12 @@ export async function sendLLMStreamRequest(
         let streamedReasoning = "";
         const streamLogCallbacks: ChatCompletionStreamCallbacks = {
             ...(pluginCallbacks ?? callbacks),
+            onDelta: async (text: string) => {
+                bumpTimeout();
+                await (pluginCallbacks ?? callbacks)?.onDelta?.(text);
+            },
             onReasoningDelta: async (text: string) => {
+                bumpTimeout();
                 streamedReasoning += text;
                 await (pluginCallbacks ?? callbacks)?.onReasoningDelta?.(text);
             },
@@ -901,6 +925,7 @@ export async function sendLLMStreamRequest(
     } catch (error: unknown) {
         if (error instanceof DOMException && (error as DOMException).name === "AbortError") {
             if (options?.signal?.aborted) throw error;
+            if (idleMs) throw new ChatEngineError(`AI 流式回复超时（${Math.round(idleMs / 1000)}秒没有新内容），请重试。`);
             throw new ChatEngineError("AI 流式回复超时（500秒），请重试。");
         }
         if (error instanceof ChatEngineError) throw error;
@@ -1893,7 +1918,10 @@ export async function buildChatPromptMessages(
         ? []
         : (activeSlot.regexIds || []).map(id => allRegexes.find(r => r.id === id)).filter(Boolean) as typeof allRegexes;
 
-    const userIdentity = resolveUserIdentity(character.id, resolvedAppId);
+    // 角色可以绑好几个身份：都进提示词，{{user}} 写成「小满、阿澈」
+    const userIdentities = resolveUserIdentities(character.id, resolvedAppId);
+    const userIdentity = userIdentities[0] ?? null;
+    const userMacroName = joinUserIdentityNames(userIdentities);
     const attachedImages = config.enableImageRecognition === true ? options?.attachedImages : undefined;
     const historyForPrompt: ChatMessage[] = attachedImages?.length
         ? [
@@ -1923,15 +1951,21 @@ export async function buildChatPromptMessages(
     const toolsEnabled = enabledTools.length > 0
         && (options?.forceEnableTools === true || presetIncludesToolsMacro(preset, resolvedAppId, effectiveAppTags));
     const usesNativeActions = Boolean(toolsEnabled && nativeToolProtocolForConfig(config));
-    const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(character.id, resolvedAppId, {
+    const { recentBlocks, truncatedHistory, wbActivationContext: historyActivationContext, unifiedRecentItems } = prepareShortTermContext(character.id, resolvedAppId, {
         history: historyForPrompt,
         includeDirectChatEntries: isOfflineMode,
         includeNativeToolHistory: usesNativeActions,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         promptTimestampOptions,
+        userName: userMacroName,
     });
+    const wbActivationContext = options?.extraActivationText?.trim()
+        ? [historyActivationContext, options.extraActivationText.trim()].filter(Boolean).join("\n")
+        : historyActivationContext;
+    const userThoughtPrefix = new MacroEngine(character.name, userMacroName).expand(loadUserThoughtPrompts().prefix).trim();
+    const attachUserThought = createUserThoughtRunAttacher(truncatedHistory, userThoughtPrefix);
     const promptHistory = applyVisionImagePromptLimit(
-        truncatedHistory.map(msg => ({ ...msg })),
+        truncatedHistory.map(msg => ({ ...msg, content: attachUserThought(msg, msg.content) })),
         session.visionImagePromptLimit,
     );
 
@@ -1982,6 +2016,7 @@ export async function buildChatPromptMessages(
         worldBooks,
         regexes,
         userIdentity,
+        userIdentities,
         appId: resolvedAppId,
         appTags: effectiveAppTags,
         initialStateValues: getLatestCharacterStateValues(character.id),
@@ -2000,6 +2035,7 @@ export async function buildChatPromptMessages(
         unifiedRecentItems,
         customStickerNames: getCustomStickerNames(character.id),
         customStickerExample: getCustomStickerExample(character.id),
+        quickReactions: formatQuickReactionsForPrompt(session),
         musicLocal,
         musicCloud,
         musicOnlineHint,
@@ -2176,6 +2212,82 @@ export async function generateOfflineChatCompletion(
         presetName: preset?.name || "默认预设",
         reasoning: reasoning || undefined,
     };
+}
+
+/** 聊天番外：正篇的提示词（人设、世界书、记忆、预设照正篇的绑定走）+ 正篇最近的聊天（可关）
+ *  + 之前的番外（可选）+ 这次的番外指令和格式说明，一次写完一整段聊天记录。不调工具、不写记忆 */
+export async function generateChatFanwaiCompletion(
+    session: ChatSession,
+    input: {
+        mainHistory: ChatMessage[];
+        /** 之前的番外：指令 + 那一篇的聊天记录 */
+        previous: Array<{ instruction: string; chatlog: string }>;
+        instruction: string;
+        includePrevious: boolean;
+        /** 从一篇的中间接着写：这篇已经留下的部分（聊天记录格式） */
+        continueChatlog?: string;
+    },
+    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void },
+): Promise<{ rawText: string; reasoning?: string }> {
+    const character = loadCharacters().find(c => c.id === session.contactId);
+    if (!character) throw new ChatEngineError(`Character not found: ${session.contactId}`);
+    const names = { user: joinUserIdentityNames(resolveUserIdentities(character.id, "chat")), char: character.name };
+    // 番外这部分（之前的番外、这次的指令和格式、接着写）不放进聊天记录，接在整份提示词的最后：
+    // 放在记录里的话，它会被包进短期记忆、带上时间戳，像是 {{user}} 在聊天里发的一句话，
+    // 后面还跟着预设里「怎么以角色身份回这条消息」的一大段（微信体、分条、性格连贯……），模型就会写得不像番外
+    const tail: LLMMessage[] = [];
+    for (const episode of input.previous) {
+        tail.push({ role: "user", content: `（$系统指令：番外。${episode.instruction}）` });
+        tail.push({ role: "assistant", content: episode.chatlog });
+    }
+    tail.push({
+        role: "user",
+        content: buildChatFanwaiRequestText(input.instruction, {
+            includePrevious: input.includePrevious && input.previous.length > 0,
+            userName: names.user,
+            charName: names.char,
+        }),
+    });
+    if (input.continueChatlog?.trim()) {
+        tail.push({ role: "assistant", content: input.continueChatlog });
+        tail.push({ role: "user", content: CHAT_FANWAI_CONTINUE_TEXT });
+    }
+
+    // 和正篇线上聊天同一组标签：预设里「聊天·文字」的条目（照片、语音条、表情包这些消息格式写在那里）要带上，
+    // 不然模型不知道正常的图片怎么写，只能用文字气泡假装；分条、状态栏这些在番外指令里说不用管
+    const built = await buildChatPromptMessages(session, input.mainHistory, {
+        appTags: ["chat", "text"],
+        toolsAllowed: false,
+        skipEmptyGenerateGuard: true,
+        // 指令和之前的番外不在记录里了，世界书关键词和记忆检索还是要看得到它们
+        extraActivationText: [...input.previous.map(e => `${e.instruction}\n${e.chatlog}`), input.instruction].join("\n"),
+    });
+    const { config, preset, regexes } = built;
+    const llmMessages = [...built.llmMessages, ...tail];
+    let reasoning = "";
+    const meta = { characterName: character.name, userName: names.user };
+    let rawOutput: string;
+    if (isSessionStreamingEnabled(session, true) && options?.onStreamDelta) {
+        const streamResult = await sendLLMStreamRequest(config, preset, llmMessages, regexes, meta, {
+            appId: "chat",
+            // chat_fanwai 只给插件认：番外不算一轮聊天（日历的「勾完待办」不往番外里塞）
+            appTags: ["chat", "text", "chat_fanwai"],
+            debugSessionId: session.id,
+            signal: options?.signal,
+        }, {
+            onDelta: (text) => options.onStreamDelta?.(text),
+            onReasoningDelta: (t) => { reasoning += t; },
+        });
+        rawOutput = streamResult.content;
+    } else {
+        rawOutput = await sendLLMRequest(config, preset, llmMessages, regexes, meta, {
+            appTags: ["chat", "text", "chat_fanwai"],
+            debugSessionId: session.id,
+            signal: options?.signal,
+            onReasoning: (t: string) => { reasoning = t; },
+        });
+    }
+    return { rawText: stripPresetTexts(rawOutput, preset), reasoning: reasoning || undefined };
 }
 
 async function generateNativeChatCompletion(

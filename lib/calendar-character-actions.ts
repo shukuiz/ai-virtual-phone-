@@ -9,6 +9,8 @@ import type { CalendarColorKey, CalendarScheduleItem, CalendarWeekPlan } from ".
 import { loadOwnerCalendarPlansRaw, replaceOwnerCalendarPlans } from "./calendar-storage";
 import { getWeekStartIso, getWeekdayLabel, pickScheduleColorKey, sanitizeScheduleEmoji } from "./calendar-utils";
 import {
+    charVisibleTodos,
+    isEventHiddenFromChar,
     loadCalendarExtras,
     normalizeCalendarTodos,
     saveCalendarExtras,
@@ -17,6 +19,8 @@ import {
     type CalendarMemoPage,
     type CalendarRecurrenceFrequency,
     type CalendarTodo,
+    CALENDAR_TODO_STEPS_MAX,
+    CALENDAR_TODO_TARGET_MAX,
 } from "./calendar-extras";
 import { addDaysIso, createRecurringSeries, recurrenceDates, recurrenceRuleLabel, updateEntireSeries } from "./calendar-recurrence";
 import { resolveCalendarId } from "./calendar-ids";
@@ -90,6 +94,19 @@ function memoColor(value: unknown, fallback: string): string {
     return COLOR_KEYS.includes(key as CalendarColorKey) ? key : fallback;
 }
 
+/** 动作里带的 target / steps：计次或分步 */
+function actionTodoShape(args: Args): Pick<CalendarTodo, "target" | "count" | "steps"> {
+    const target = Math.floor(Number(args.target));
+    if (target >= 2) return { target: Math.min(CALENDAR_TODO_TARGET_MAX, target), count: 0 };
+    if (!Array.isArray(args.steps)) return {};
+    const steps = args.steps
+        .slice(0, CALENDAR_TODO_STEPS_MAX)
+        .map((raw) => oneLine(typeof raw === "string" ? raw : objectArg(raw).text, "", 240))
+        .filter(Boolean)
+        .map((text) => ({ id: makeId("step"), text, done: false }));
+    return steps.length ? { steps } : {};
+}
+
 function actionTodos(value: unknown, allowDeadline: boolean): CalendarTodo[] {
     if (!Array.isArray(value)) return [];
     return value.slice(0, 50).map((raw) => {
@@ -98,7 +115,7 @@ function actionTodos(value: unknown, allowDeadline: boolean): CalendarTodo[] {
         if (!text) return null;
         const dueDate = allowDeadline && todo.dueDate ? requireActionDate(todo.dueDate, "待办截止日期") : "";
         const dueTime = dueDate && todo.dueTime ? requireActionTime(todo.dueTime, "待办截止时间") : "";
-        return { id: makeId("todo"), text, done: false, dueDate, dueTime, createdAt: new Date().toISOString() };
+        return { id: makeId("todo"), text, done: false, dueDate, dueTime, createdAt: new Date().toISOString(), ...actionTodoShape(todo) };
     }).filter((todo): todo is CalendarTodo => todo !== null);
 }
 
@@ -121,7 +138,8 @@ function findEvent(plans: CalendarWeekPlan[], eventId: string): { plan: Calendar
  * 只给 seriesId、不给 date 时只能用在 scope:series（改整个系列），取今天及以后最近的那一次当代表
  */
 function resolveEventRef(eventRef: unknown, args: Args, plans: CalendarWeekPlan[], extras: CalendarExtras): string {
-    const items = plans.flatMap((plan) => plan.items);
+    // 「不让 TA 看到」的日程角色根本没见过，也不让它指到（ID 撞上了也不算）
+    const items = plans.flatMap((plan) => plan.items).filter((item) => !isEventHiddenFromChar(extras, item.id));
     const seriesIds = new Set([
         ...Object.keys(extras.series),
         ...Object.values(extras.eventDetails).map((details) => details.seriesId).filter((id): id is string => Boolean(id)),
@@ -278,6 +296,7 @@ function updateEvent(args: Args): string {
                 todos: normalizeCalendarTodos(details.todos),
             },
             untilDate: patch.untilDate ? requireActionDate(patch.untilDate, "重复结束日期") : "",
+            skipHiddenFromChar: true,
         });
         if (!result.ok) throw new Error(result.error);
         return `修改重复日程“${title}”的全部 ${result.count} 次日程`;
@@ -359,17 +378,18 @@ function resolveTodoOwner(args: Args, plans: CalendarWeekPlan[], extras: Calenda
         return resolveEventRef(args.ownerId, args, plans, extras);
     } catch (error) {
         if (!String(args.todoId ?? "").trim()) throw error;
-        const eventIds = new Set(plans.flatMap((plan) => plan.items).map((item) => item.id));
+        const eventIds = new Set(plans.flatMap((plan) => plan.items).map((item) => item.id).filter((id) => !isEventHiddenFromChar(extras, id)));
         const owners = Object.entries(extras.eventDetails)
             .filter(([eventId]) => eventIds.has(eventId))
-            .filter(([, details]) => resolveCalendarId(args.todoId, normalizeCalendarTodos(details.todos).map((todo) => todo.id)));
+            .filter(([, details]) => resolveCalendarId(args.todoId, charVisibleTodos(normalizeCalendarTodos(details.todos)).map((todo) => todo.id)));
         if (owners.length === 1) return owners[0][0];
         throw error;
     }
 }
 
 function findTodo(todos: CalendarTodo[], todoRef: unknown): CalendarTodo {
-    const todoId = resolveCalendarId(todoRef, todos.map((todo) => todo.id));
+    // 不让 TA 看到的待办不让角色勾、不让它改
+    const todoId = resolveCalendarId(todoRef, charVisibleTodos(todos).map((todo) => todo.id));
     const todo = todoId ? todos.find((item) => item.id === todoId) : undefined;
     if (!todo) throw new Error("找不到目标待办");
     return todo;
@@ -394,7 +414,28 @@ function setTodoState(args: Args): string {
     const target = todoTarget(args);
     const todo = findTodo(target.todos, args.todoId);
     if (todo.bullet) throw new Error("这一条是要点，不是待办，不能勾");
+    if (args.stepId !== undefined && args.stepId !== "") {
+        const steps = todo.steps ?? [];
+        const stepId = resolveCalendarId(args.stepId, steps.map((step) => step.id));
+        const step = steps.find((item) => item.id === stepId);
+        if (!step) throw new Error("找不到目标步骤");
+        step.done = args.done === true;
+        todo.done = steps.every((item) => item.done);
+        saveTodoTarget(target);
+        return `${step.done ? "勾选" : "取消勾选"}待办“${todo.text}”的步骤“${step.text}”`;
+    }
+    if (args.count !== undefined) {
+        if (!todo.target) throw new Error("这条待办不是计次待办");
+        const count = Math.floor(Number(args.count));
+        if (!Number.isFinite(count) || count < 0) throw new Error("count 必须是已做次数");
+        todo.count = Math.min(count, todo.target);
+        todo.done = todo.count >= todo.target;
+        saveTodoTarget(target);
+        return `把待办“${todo.text}”更新至 ${todo.count}/${todo.target}`;
+    }
     todo.done = args.done === true;
+    if (todo.target) todo.count = todo.done ? todo.target : 0;
+    todo.steps?.forEach((step) => { step.done = todo.done; });
     saveTodoTarget(target);
     return `${todo.done ? "勾选完成" : "取消完成"}待办“${todo.text}”`;
 }
@@ -406,12 +447,14 @@ function seriesInstances(ownerId: string): { title: string; ids: string[]; detai
     const extras = loadCalendarExtras();
     const seriesId = extras.eventDetails[ownerId]?.seriesId;
     if (!event || !seriesId) throw new Error("目标日程不属于重复系列，无法修改整个重复日程");
-    const ids = plans.flatMap((plan) => plan.items).map((item) => item.id).filter((id) => extras.eventDetails[id]?.seriesId === seriesId);
+    // 系列里单独设成「不让 TA 看到」的那几次不动
+    const ids = plans.flatMap((plan) => plan.items).map((item) => item.id)
+        .filter((id) => extras.eventDetails[id]?.seriesId === seriesId && !isEventHiddenFromChar(extras, id));
     if (ids.length === 0) throw new Error("没有找到重复日程实例");
     return { title: oneLine(event.item.title, "未命名事项"), ids, details: extras.eventDetails };
 }
 
-function addTodoToSeries(ownerId: string, text: string): string {
+function addTodoToSeries(ownerId: string, text: string, args: Args): string {
     const { title, ids, details } = seriesInstances(ownerId);
     const createdAt = new Date().toISOString();
     const eventDetails = { ...details };
@@ -419,7 +462,7 @@ function addTodoToSeries(ownerId: string, text: string): string {
         const current = eventDetails[id];
         eventDetails[id] = {
             ...current,
-            todos: [...normalizeCalendarTodos(current.todos), { id: makeId("todo"), text, done: false, dueDate: "", dueTime: "", createdAt }],
+            todos: [...normalizeCalendarTodos(current.todos), { id: makeId("todo"), text, done: false, dueDate: "", dueTime: "", createdAt, ...actionTodoShape(args) }],
             updatedAt: createdAt,
         };
     }
@@ -430,7 +473,7 @@ function addTodoToSeries(ownerId: string, text: string): string {
 function updateTodoAcrossSeries(ownerId: string, todoRef: unknown, patch: Args): string {
     const { title, ids, details } = seriesInstances(ownerId);
     const sourceTodos = normalizeCalendarTodos(details[ownerId]?.todos);
-    const todoId = resolveCalendarId(todoRef, sourceTodos.map((todo) => todo.id));
+    const todoId = resolveCalendarId(todoRef, charVisibleTodos(sourceTodos).map((todo) => todo.id));
     const sourceIndex = sourceTodos.findIndex((todo) => todo.id === todoId);
     if (sourceIndex < 0) throw new Error("找不到目标待办");
     const nextText = patch.text !== undefined ? oneLine(patch.text, "", 240) : sourceTodos[sourceIndex].text;
@@ -440,7 +483,7 @@ function updateTodoAcrossSeries(ownerId: string, todoRef: unknown, patch: Args):
     let updated = 0;
     for (const id of ids) {
         const todos = normalizeCalendarTodos(eventDetails[id].todos);
-        if (!todos[sourceIndex]) continue;
+        if (!todos[sourceIndex] || todos[sourceIndex].hiddenFromChar === true) continue;
         todos[sourceIndex] = { ...todos[sourceIndex], text: nextText };
         eventDetails[id] = { ...eventDetails[id], todos, updatedAt: now };
         updated += 1;
@@ -458,11 +501,11 @@ function eventOwnerId(args: Args): string {
 function addTodo(args: Args): string {
     const text = oneLine(args.text, "", 240);
     if (!text) throw new Error("新增待办缺少内容");
-    if (args.source === "event" && args.scope === "series") return addTodoToSeries(eventOwnerId(args), text);
+    if (args.source === "event" && args.scope === "series") return addTodoToSeries(eventOwnerId(args), text, args);
     const target = todoTarget(args);
     const dueDate = target.source === "memo" && args.dueDate ? requireActionDate(args.dueDate, "待办截止日期") : "";
     const dueTime = dueDate && args.dueTime ? requireActionTime(args.dueTime, "待办截止时间") : "";
-    target.todos.push({ id: makeId("todo"), text, done: false, dueDate, dueTime, createdAt: new Date().toISOString() });
+    target.todos.push({ id: makeId("todo"), text, done: false, dueDate, dueTime, createdAt: new Date().toISOString(), ...actionTodoShape(args) });
     saveTodoTarget(target);
     return `在${target.source === "memo" ? "备忘录" : "日程"}中新增待办“${text}”`;
 }
