@@ -4,18 +4,26 @@
 // 玩家右侧气泡、小票全宽卡；全程无任何标签徽章，保沉浸。
 // 装饰材料的 CSS 以 <style> 注入本画面容器（认 .mix-* 官方语义类）。
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ChevronLeft, Copy, History, MoreHorizontal, Pencil, Plus, RotateCcw, Send, Sun, WandSparkles, X } from "lucide-react";
-import { continueMix, editMixTurn, generateMixReply, canReplayMixFrom, MIX_STORE_SNAPSHOT_TURNS, mixTurnRawText, recordMixPanelStore, refreshMixOpening, regenerateMixTail, rerollMixReply, rerunMixFilters, runMixEditSync, runMixSessionEnd, truncateMixAfterTurn } from "@/lib/mixology/engine";
-import { findMixConnector, getMixMaterial, getMixSession, isMixBuiltinId, listMixPickables, MIX_CABINET_UPDATED_EVENT, resolveMixRecipeMaterials, saveMixMaterial, saveMixSession } from "@/lib/mixology/storage";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, Copy, History, ImagePlus, Info, MoreHorizontal, Pencil, Plus, RotateCcw, Send, Square, SquareTerminal, Sun, Trash2, WandSparkles, X, Zap } from "lucide-react";
+import { addMixInstruction, clearMixTurns, continueMix, deleteMixInstruction, loadMixDefaultApi, resolveMixApiConfig, editMixTurn, generateMixOpening, generateMixReply, isMixGeneratedOpeningOnly, canReplayMixFrom, mixShortTerm, MIX_STORE_SNAPSHOT_TURNS, mixTurnRawText, recordMixPanelStore, refreshMixOpening, regenerateMixTail, rerollMixReply, rerunMixFilters, runMixEditSync, runMixSessionEnd, setMixTurnSummary, stopMixKeepingPartial, truncateMixAfterTurn } from "@/lib/mixology/engine";
+import { MIX_MEMORY_EVENT, mixSessionMemoryOwn, resolveMixMemoryConfig } from "@/lib/mixology/memory";
+import { loadMixQuickInstructions, saveMixQuickInstructions } from "@/lib/mixology/prefs";
+import { extractMixSummary, listMixSummaryRows, stripMixSummary, stripMixSummaryStreaming } from "@/lib/mixology/summary";
+import { findMixConnector, getMixMaterial, getMixSession, isMixBuiltinId, listMixPickables, loadMixSessionBg, MIX_CABINET_UPDATED_EVENT, patchMixSessionMeta, resolveMixRecipeMaterials, saveMixMaterial, saveMixSession, saveMixSessionBg } from "@/lib/mixology/storage";
+import { loadApiConfigs } from "@/lib/settings-storage";
+import { AppApiPickerDialog } from "@/components/settings/app-api-picker-dialog";
 import { applyMixMacros, MIX_DEFAULT_USER_NAME } from "@/lib/mixology/assembler";
 import { buildMixConditionContext, pickActiveMixMaterials } from "@/lib/mixology/state";
 import { scopeMixCss } from "@/lib/mixology/css-scope";
-import { MIX_KIND_LABELS, MIX_SLOT_ORDER, mixEncoreRenderHtml, mixPanelLayoutOf, mixPanelSlotOf, mixSlotEntries, mixTurnEncoreBlocks, mixTurnTicketBlocks, type MixCharacterCard, type MixFilterRule, type MixMaterial, type MixMaterialKind, type MixMechanismMaterial, type MixPanelLayout, type MixSession, type MixSlotEntry, type MixState, type MixTicketMaterial, type MixTurn, type MixDialogueButton } from "@/lib/mixology/types";
-import { applyMixFilterRules, mixStreamText } from "@/lib/mixology/prose";
+import { MIX_KIND_LABELS, MIX_OPENING_GENERATE, MIX_SLOT_ORDER, mixEncoreRenderHtml, mixEntryFor, mixPanelLayoutOf, mixPanelSlotOf, mixSlotEntries, mixTurnEncoreBlocks, mixTurnTicketBlocks, type MixCharacterCard, type MixFilterRule, type MixMaterial, type MixMaterialKind, type MixMechanismMaterial, type MixPanelLayout, type MixSession, type MixSlotEntry, type MixState, type MixTicketMaterial, type MixTurn, type MixDialogueButton } from "@/lib/mixology/types";
+import { applyMixFilterRules, mixInsertMark, mixStreamText, placeMixBlocks } from "@/lib/mixology/prose";
+import { splitMixThinkStreaming } from "@/lib/mixology/think";
+import { describeMixFailure } from "@/lib/mixology/failure";
 import { MixProseView } from "./prose-view";
 import { MixRichText } from "./rich-text";
-import { KindGlyph, MixConfirm } from "./mixology-shared";
+import { describeMixMemory, MixMemorySheet } from "./memory-sheet";
+import { KindGlyph, MIX_API_SKIN, MixConfirm, MixKindAvatar } from "./mixology-shared";
 import { MixTicketFrame } from "./ticket-frame";
 import { audioToBlob, MixMechanismInline, MixMechanismPanel, sendMixDialogue } from "./mechanism-panel";
 import { MixTrustedSlot } from "./trusted-slot";
@@ -25,7 +33,8 @@ import { playMixAudio, primeMixAudio, stopMixAudio } from "@/lib/mixology/audio-
 
 import type { MixProseDialogue } from "./prose-view";
 import { MixSlotEditor } from "./slot-editor";
-import { MixMaterialEditor } from "./mixology-editor";
+import { StoryRoundJump } from "@/components/story/story-round-jump";
+import { MixGuideToggle, MixMaterialEditor, readCoverFile } from "./mixology-editor";
 import { disposeMixSandboxesForMaterial } from "@/lib/mixology/mechanism-runtime";
 
 /** 当前真正挂着的对局：严格模式的重复挂载靠它区分「真退出」与「假卸载」 */
@@ -38,7 +47,9 @@ type GameProps = {
 };
 
 /** 一轮里要渲染的一块（状态栏/小剧场）：皮 + 这一轮的原文 */
-type TurnFrame = { key: string; html: string; raw: string };
+type TurnFrame = { key: string; html: string; raw: string; kind: "ticket" | "encore" };
+/** 一轮的块分三组：正文前、正文中间（next 是紧跟其后的那句正文开头，用来找落点）、正文后 */
+type TurnFrames = { before: TurnFrame[]; inside: { frame: TurnFrame; next: string }[]; after: TurnFrame[] };
 
 /**
  * 旧轮次懒加载：进对局只渲染最近这么多条（一条 = 一句用户发言或一轮 AI 回复），
@@ -50,51 +61,158 @@ const MIX_LOAD_MORE_TURNS = 12;
 /** 回溯把轮次砍短后至少还露着几条（不足就把收起数往回让） */
 const MIX_MIN_VISIBLE_TURNS = 4;
 
-function AssistantTurn({ turn, ticketFrames, encoreFrames, filterRules, state, dialogue }: { turn: MixTurn; ticketFrames: TurnFrame[]; encoreFrames: TurnFrame[]; filterRules?: MixFilterRule[]; state?: MixState; dialogue?: MixProseDialogue }) {
-    // 展示顺序：状态栏在正文前、小剧场在正文后（与模型的输出顺序一致，无需重排）；
-    // 一轮多块时依次上下排开，各块各自的皮各渲染各的
+/** 思维链里模型爱写的 **小标题**：加粗显示，其余原样 */
+/** 输入框跟着内容长高：一行起，长到 max-height 为止，再多就在框里滚 */
+function fitMixTextarea(el: HTMLTextAreaElement) {
+    el.style.height = "auto";
+    const cs = getComputedStyle(el);
+    const want = cs.boxSizing === "border-box"
+        ? el.scrollHeight + el.offsetHeight - el.clientHeight
+        : el.scrollHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const max = parseFloat(cs.maxHeight);
+    const capped = Number.isFinite(max) && want > max;
+    el.style.height = `${capped ? max : want}px`;
+    el.style.overflowY = capped ? "auto" : "hidden";
+}
+
+function renderThinkText(text: string): ReactNode[] {
+    return text.split(/\*\*([^*\n]+?)\*\*/g).map((part, i) => (i % 2 ? <b key={i}>{part}</b> : part));
+}
+
+/**
+ * 思维链折叠条：默认收着，点开看全文。标签文字由美化决定——在 .mix-game 上写
+ * --mix-think-label: "……"，没写就是「思维链」。live = 模型还在想（流式途中）。
+ * 每条回复（开场白除外）都画一颗；这轮没有思维链的标 data-empty，默认样式藏掉，
+ * 美化想让它一直在，写 .mix-think[data-empty] { display: block; } 就行，点开是空的
+ */
+function ThinkFold({ text, live }: { text: string; live?: boolean }) {
+    return (
+        <details className="mix-think" data-live={live ? "true" : undefined} data-empty={text ? undefined : "true"}>
+            <summary aria-label="思维链"><span className="mix-think-label" /></summary>
+            <div className="mix-think-body">{text ? renderThinkText(text) : null}</div>
+        </details>
+    );
+}
+
+/** 一块状态栏 / 小剧场：外层类名照旧分两种，美化写的选择器不受影响 */
+function TurnBlock({ frame, state }: { frame: TurnFrame; state?: MixState }) {
+    return (
+        <div className={frame.kind === "ticket" ? "mix-ticket-wrap" : "mix-encore-turn"}>
+            <MixTicketFrame html={frame.html} raw={frame.raw} state={state} />
+        </div>
+    );
+}
+
+function AssistantTurn({ turn, frames, filterRules, state, dialogue, opening }: { turn: MixTurn; frames: TurnFrames; filterRules?: MixFilterRule[]; state?: MixState; dialogue?: MixProseDialogue; opening?: boolean }) {
+    // 展示顺序跟模型的原文走：写在正文前的块画在正文前、写在正文后的画在正文后，
+    // 同一侧按原文先后（状态栏和小剧场混排）；各块各自的皮各渲染各的
+    // 写在正文中间的块（比如小剧场后面还跟着正则画出来的状态栏）：在正文里找到紧跟它的那句，
+    // 前面插一行记号，正文渲染时就地画；找不到的退回正文后面
+    let text = turn.text;
+    const inserted: TurnFrame[] = [];
+    const unplaced: TurnFrame[] = [];
+    let from = 0;
+    for (const { frame, next } of frames.inside) {
+        const at = text.indexOf(next, from);
+        if (at < 0) {
+            unplaced.push(frame);
+            continue;
+        }
+        const mark = `\n\n${mixInsertMark(inserted.length)}\n\n`;
+        text = text.slice(0, at) + mark + text.slice(at);
+        inserted.push(frame);
+        from = at + mark.length;
+    }
     // 滤网「仅显示」模式在这里生效：存储不动，渲染前替换，历史消息也即时生效
-    const shownText = applyMixFilterRules(turn.text, filterRules, "display");
+    const filtered = applyMixFilterRules(text, filterRules, "display");
+    // 剧情摘要：滤网没把它画进状态栏的话，从正文里拿出来，在这一轮末尾画成折叠条
+    const hasSummary = filtered.includes("<summary>");
+    const summary = hasSummary ? extractMixSummary(filtered) : "";
+    const shownText = hasSummary ? stripMixSummary(filtered) : filtered;
     return (
         <>
-            {ticketFrames.map((frame) => (
-                <div className="mix-ticket-wrap" key={frame.key}>
-                    <MixTicketFrame html={frame.html} raw={frame.raw} state={state} />
-                </div>
-            ))}
-            {shownText ? <MixProseView text={shownText} dialogue={dialogue} /> : null}
-            {encoreFrames.map((frame) => (
-                <div className="mix-encore-turn" key={frame.key}>
-                    <MixTicketFrame html={frame.html} raw={frame.raw} state={state} />
-                </div>
-            ))}
+            {turn.think || !opening ? <ThinkFold text={turn.think ?? ""} /> : null}
+            {frames.before.map((frame) => <TurnBlock frame={frame} state={state} key={frame.key} />)}
+            {shownText ? (
+                <MixProseView
+                    text={shownText}
+                    dialogue={dialogue}
+                    inserts={inserted.length ? inserted.map((frame) => <TurnBlock frame={frame} state={state} key={frame.key} />) : undefined}
+                />
+            ) : null}
+            {[...unplaced, ...frames.after].map((frame) => <TurnBlock frame={frame} state={state} key={frame.key} />)}
+            {summary ? (
+                <details className="mix-summary-fold">
+                    <summary>剧情摘要</summary>
+                    <div className="mix-summary-fold-body">{summary}</div>
+                </details>
+            ) : null}
         </>
     );
 }
 
-/** 每条消息下方的操作行：复制 / 回溯到这里 / 编辑 */
-function TurnActions({
-    align,
-    disabled,
-    canRewind,
-    onCopy,
-    onRewind,
-    onEdit,
-}: {
-    align: "left" | "right";
-    disabled: boolean;
-    canRewind: boolean;
-    onCopy: () => void;
-    onRewind: () => void;
-    onEdit: () => void;
-}) {
+type TurnMenuItem = { key: string; label: string; icon: ReactNode; danger?: boolean; onSelect: () => void };
+
+/** 长按多久算长按（毫秒）、手指挪出多远就当是在滑、不算长按（像素） */
+const LONG_PRESS_MS = 460;
+const LONG_PRESS_SLOP = 10;
+
+/**
+ * 长按消息弹出的操作菜单：贴着按下的那一点，上方放得下就在手指上方，放不下就在下方。
+ * 坐标是相对对局画面（.mix-game）的。点菜单外面任意处收起。
+ */
+function TurnMenu({ at, items, onClose }: { at: { x: number; y: number }; items: TurnMenuItem[]; onClose: () => void }) {
+    const menuRef = useRef<HTMLDivElement>(null);
+    const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+    // 长按松手、安卓长按自带的右键事件都可能落在刚铺上的遮罩上：只认在遮罩上新按下去的那一下
+    const downOnMaskRef = useRef(false);
+    useLayoutEffect(() => {
+        const menu = menuRef.current;
+        const mask = menu?.parentElement;
+        if (!menu || !mask) return;
+        const width = mask.clientWidth;
+        const height = mask.clientHeight;
+        const w = menu.offsetWidth;
+        const h = menu.offsetHeight;
+        const left = Math.min(Math.max(8, at.x - w / 2), width - w - 8);
+        let top = at.y - h - 14;
+        if (top < 64) top = at.y + 18;
+        top = Math.min(Math.max(8, top), height - h - 8);
+        setPos({ left, top });
+    }, [at.x, at.y]);
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [onClose]);
     return (
-        <div className="mix-turn-actions" data-align={align}>
-            <button type="button" className="mix-turn-act" onClick={onCopy} disabled={disabled} aria-label="复制"><Copy size={13} /></button>
-            {canRewind ? (
-                <button type="button" className="mix-turn-act" onClick={onRewind} disabled={disabled} aria-label="回溯到这里"><History size={13} /></button>
-            ) : null}
-            <button type="button" className="mix-turn-act" onClick={onEdit} disabled={disabled} aria-label="编辑"><Pencil size={13} /></button>
+        <div
+            className="mix-turn-menu-mask"
+            onPointerDown={(event) => { downOnMaskRef.current = event.target === event.currentTarget; }}
+            onClick={() => { if (downOnMaskRef.current) onClose(); downOnMaskRef.current = false; }}
+            onContextMenu={(event) => event.preventDefault()}
+        >
+            <div
+                ref={menuRef}
+                className="mix-turn-menu"
+                role="menu"
+                style={pos ? { left: pos.left, top: pos.top } : { visibility: "hidden" }}
+                onClick={(event) => event.stopPropagation()}
+            >
+                {items.map((item) => (
+                    <button
+                        key={item.key}
+                        type="button"
+                        role="menuitem"
+                        className="mix-turn-menu-item"
+                        data-danger={item.danger ? "true" : undefined}
+                        onClick={() => { onClose(); item.onSelect(); }}
+                    >
+                        {item.icon}
+                        <span>{item.label}</span>
+                    </button>
+                ))}
+            </div>
         </div>
     );
 }
@@ -137,11 +255,22 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
     const [input, setInput] = useState("");
     const [busy, setBusy] = useState(false);
     /**
+     * 上一次生成失败：挂在失败时对局的最后一条上（通常是你刚发的那句），
+     * 那句旁边亮一个红色感叹号、下面一行小字写原因。不落库——退出对局就没了，
+     * 再生成一次、或者最后一条换了（删了、编辑了），它也就不显示了。
+     */
+    /** cut：写到一半超时 / 断线，写出来的那段已经存成这一轮，这行写「没写完」，按钮是续写 */
+    const [failure, setFailure] = useState<{ turnId: string; message: string; cut?: boolean } | null>(null);
+    const [failOpen, setFailOpen] = useState(false);
+    /**
      * 正在写的那一段。模型每吐一小段就回调一次，一个 token 重渲染一次太浪费，
      * 所以先攒在 ref 里，按帧合批推给界面。
      */
     const [live, setLive] = useState("");
     const liveRef = useRef("");
+    /** 流式途中的思维链（接口单独回传的那份）：模型还没开始写正文时先亮出折叠条 */
+    const [liveThink, setLiveThink] = useState("");
+    const liveThinkRef = useRef("");
     const liveFrameRef = useRef(0);
     const busyRef = useRef(false);
     const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
@@ -177,8 +306,32 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只关心开/关，别在每次敲字时重挂监听
     }, [Boolean(editing)]);
-    const [confirm, setConfirm] = useState<{ type: "rewind" | "edit"; turnId: string } | { type: "refilter" } | null>(null);
+    const [confirm, setConfirm] = useState<{ type: "rewind" | "edit" | "retell" | "delete"; turnId: string } | { type: "refilter" } | null>(null);
     const [recipeOpen, setRecipeOpen] = useState(false);
+    /** 发送键变成闪电时点开的那串快捷指令 */
+    const [shortcutPopOpen, setShortcutPopOpen] = useState(false);
+    const shortcutPopRef = useRef<HTMLDivElement | null>(null);
+    const shortcutKeyRef = useRef<HTMLButtonElement | null>(null);
+    const inputRef = useRef<HTMLTextAreaElement | null>(null);
+    /** 指令模式：输入框里写的发出去是一条系统指令（闪电菜单第一颗切进来，发完或点 × 切回） */
+    const [instructionMode, setInstructionMode] = useState(false);
+    /** 存好的系统指令（所有对局共用） */
+    const [quickInstructions, setQuickInstructions] = useState<string[]>(() => loadMixQuickInstructions());
+    /** 修改方案里写新系统指令的那个框 */
+    const [instructDraft, setInstructDraft] = useState("");
+    const instructDraftRef = useRef<HTMLTextAreaElement | null>(null);
+    /** 这一局单独用的 API：选了只存在这一局上，不改全局默认 */
+    const [apiPickerOpen, setApiPickerOpen] = useState(false);
+    /** 长按消息弹出的菜单：哪一条、按在画面上哪一点（相对 .mix-game） */
+    const [turnMenu, setTurnMenu] = useState<{ turnId: string; x: number; y: number } | null>(null);
+    const gameRef = useRef<HTMLDivElement | null>(null);
+    const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+    /** 修改方案标题旁的 ⓘ：点开才显示那句说明 */
+    const [recipeNoteOpen, setRecipeNoteOpen] = useState(false);
+    /** 这一局自己上传的背景图：有就盖过角色卡封面，只管这一局 */
+    const [customBg, setCustomBg] = useState(() => loadMixSessionBg(sessionId));
+    useEffect(() => { setCustomBg(loadMixSessionBg(sessionId)); }, [sessionId]);
+    const bgFileRef = useRef<HTMLInputElement | null>(null);
     /** 局内的叠层编辑：排序 / 生效条件 / 移除，和吧台同一套编辑器 */
     const [slotEdit, setSlotEdit] = useState<MixMaterialKind | null>(null);
     const [slotPick, setSlotPick] = useState<MixMaterialKind | null>(null);
@@ -187,6 +340,9 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
      * 不用退出对局回酒柜改。slot 有值 = 从某格的「+」新建，保存后顺手放进那一格。
      */
     const [matEditor, setMatEditor] = useState<{ kind: MixMaterialKind; initial?: MixMaterial; slot?: MixMaterialKind } | null>(null);
+    // 编辑弹窗标题旁 ⓘ 的开合，同酒柜：每次打开都从收起开始
+    const [matGuideOpen, setMatGuideOpen] = useState(false);
+    useEffect(() => { setMatGuideOpen(false); }, [matEditor]);
     const [wheelIndex, setWheelIndex] = useState(0);
     /**
      * 酒柜外部变更计数：小卷（吉祥物工具）改完材料会广播这个事件，对局里的
@@ -291,6 +447,23 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
      * 真糊满屏幕还有「一键收起」的逃生口。
      * 摆放取材料自己写的那份；玩家在这一局里拖动过的，以拖过的为准。
      */
+    /**
+     * 这一局的快捷指令：方案里设了「点快捷指令」条件的材料，按槽位顺序、按钮上的字去重。
+     * 材料从酒柜里删了的不算——点了也没东西进场。
+     */
+    const shortcuts = useMemo(() => {
+        if (!session) return [] as string[];
+        const { entries } = resolveMixRecipeMaterials(session.recipe);
+        const labels: string[] = [];
+        for (const kind of MIX_SLOT_ORDER) {
+            for (const { entry } of entries[kind] ?? []) {
+                const label = entry.when?.type === "shortcut" ? entry.when.label.trim() : "";
+                if (label && !labels.includes(label)) labels.push(label);
+            }
+        }
+        return labels;
+    }, [session, cabinetTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
     /** 这一局生效的全部机括（沙盒的与信任模式的都在） */
     const activeMechanisms = useMemo(() => {
         if (!session) return [] as MixMechanismMaterial[];
@@ -345,17 +518,37 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         return groups;
     }, [panels]);
 
-    /**
-     * 回传轮数：默认不限（全部历史都发给模型），玩家在修改方案弹窗里调了才裁。
-     * 只裁请求内容，存储与界面回放完整；随对局保存。
-     */
-    const [histOpen, setHistOpen] = useState(false);
+    /** 本局记忆（长期 / 短期记忆、剧情摘要开关） */
+    const [memoryOpen, setMemoryOpen] = useState(false);
+    // 长期记忆在后台总结，没成的话说一声（成了不打扰，本局记忆里看得到）
+    useEffect(() => {
+        const onMemory = (event: Event) => {
+            const detail = (event as CustomEvent<{ sessionId?: string; error?: string }>).detail;
+            if (detail?.sessionId === sessionId && detail.error) onToast("长期记忆没总结成，下一轮再试。原因在「本局记忆」里。");
+        };
+        window.addEventListener(MIX_MEMORY_EVENT, onMemory);
+        return () => window.removeEventListener(MIX_MEMORY_EVENT, onMemory);
+    }, [sessionId, onToast]);
+    /** 回传原文：最近几轮发原文，默认不限。只裁请求内容，存储与界面回放完整；随对局保存 */
     const setHistoryLimit = useCallback((limit: number | undefined) => {
         const current = getMixSession(sessionId);
         if (!current) return;
         const next: MixSession = { ...current };
         if (limit && limit > 0) next.historyLimit = Math.floor(limit);
         else delete next.historyLimit;
+        saveMixSession(next);
+        setSession(getMixSession(sessionId));
+    }, [sessionId]);
+
+    /** 剧情摘要：开关随对局保存；摘要列表里可以逐轮改、给没写的补一条 */
+    const [summaryOpen, setSummaryOpen] = useState(false);
+    const [summaryEdit, setSummaryEdit] = useState<{ id: string; draft: string } | null>(null);
+    const setSummaryMemory = useCallback((on: boolean) => {
+        const current = getMixSession(sessionId);
+        if (!current) return;
+        const next: MixSession = { ...current };
+        if (on) next.summaryMemory = true;
+        else delete next.summaryMemory;
         saveMixSession(next);
         setSession(getMixSession(sessionId));
     }, [sessionId]);
@@ -530,7 +723,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
     /** 内容长高了（新一轮到达、生成态切换、流式又写出一段）按当前落点再落一次 */
     useEffect(() => {
         applyStick();
-    }, [session?.turns.length, busy, live, applyStick]);
+    }, [session?.turns.length, busy, live, failure, failOpen, applyStick]);
 
     /**
      * 滚动区里的沙盒 iframe——开场画布、每轮的小票与小剧场、末尾的静态小品——高度都是
@@ -630,6 +823,8 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
     }, [applyStick]);
 
     useEffect(() => () => abortRef.current?.abort(), []);
+    /** 这次中断是你按了「停止输出」（不是退出对局时顺手掐掉的）：只有这种才弹「已停止输出」 */
+    const stoppedRef = useRef(false);
 
     // 进对局：还没开口的局用当前角色卡重取开场白。
     // 开场白是建局时写死进 turns[0] 的一条消息，作者改完卡回来本来看不到新的那句；
@@ -641,6 +836,14 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
             onToast("开场白已更新为角色卡最新的一版。");
         }
     }, [sessionId, onToast]);
+
+    // 开局选了「定制开场白」：进来时对局还空着，就先让模型写一段（停了 / 没写出来，点「重说」再写）。
+    // 延后一拍再发：开发期严格模式「挂载 → 卸载 → 再挂载」，卸载那下会掐掉刚发出的请求
+    const autoOpeningRef = useRef<(() => void) | null>(null);
+    useEffect(() => {
+        const timer = window.setTimeout(() => autoOpeningRef.current?.(), 0);
+        return () => window.clearTimeout(timer);
+    }, [sessionId]);
 
     // 退出对局：跑一次收摊钩子并收掉这一局的全部沙盒，别让它们挂在页面上。
     // 延后一拍再判：开发期的严格模式会「挂载 → 立刻卸载 → 再挂载」，
@@ -716,6 +919,44 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         : null;
 
 
+    /**
+     * 输入框空着（又不在指令模式）：发送键换成闪电，点开往上弹出一串——第一颗「系统指令…」，
+     * 「输入栏常驻」开着时后面再跟这局的快捷指令；一打字就变回发送（弹出的那串也收掉）。
+     */
+    const shortcutKeyShown = Boolean(session) && !input.trim() && !instructionMode;
+    useEffect(() => {
+        if (!shortcutKeyShown || busy) setShortcutPopOpen(false);
+    }, [shortcutKeyShown, busy]);
+    /**
+     * 输入框跟着字变高：先缩回一行量出内容要多高，再撑到那么高；到 max-height（美化可改）为止，
+     * 再多就在框里滚。两边的键靠输入栏的 align-items: flex-end 留在底下。
+     * 正文本来就停在最底下的话，输入栏变高后接着贴底，最后一句不会被盖住。
+     */
+    useLayoutEffect(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        const stage = scrollRef.current;
+        const atBottom = stage ? stage.scrollHeight - stage.scrollTop - stage.clientHeight < 4 : false;
+        fitMixTextarea(el);
+        if (stage && atBottom) stage.scrollTop = stage.scrollHeight;
+        // 切进 / 切出指令模式：输入栏顶上多 / 少一行，也要重新贴底
+    }, [input, instructionMode]);
+    // 修改方案里写系统指令的框：同样一行起、跟着字长高
+    useLayoutEffect(() => {
+        if (instructDraftRef.current) fitMixTextarea(instructDraftRef.current);
+    }, [instructDraft, recipeOpen]);
+    useEffect(() => {
+        if (!shortcutPopOpen) return;
+        // 点别处就收：不铺遮罩，点到正文、滚动都照常生效
+        const onDown = (event: PointerEvent) => {
+            const target = event.target as Node;
+            if (shortcutPopRef.current?.contains(target) || shortcutKeyRef.current?.contains(target)) return;
+            setShortcutPopOpen(false);
+        };
+        document.addEventListener("pointerdown", onDown, true);
+        return () => document.removeEventListener("pointerdown", onDown, true);
+    }, [shortcutPopOpen]);
+
     if (!session) {
         return (
             <div className="mix-game">
@@ -728,21 +969,34 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         );
     }
 
-    const run = async (action: (signal: AbortSignal, commit: () => void, onDelta: (chunk: string) => void) => Promise<unknown>) => {
+    /**
+     * send：这次是发言（发出去的那句要先落库）；restore：失败时放回输入框的字。
+     * 发言在落库之前就失败了（比如落杯前钩子出错），这句话根本没进对局，
+     * 没有哪条消息可挂感叹号，只能退回弹一句提示。
+     */
+    const run = async (action: (signal: AbortSignal, commit: () => void, onDelta: (chunk: string, kind?: "think") => void) => Promise<unknown>, opts?: { send?: boolean; restore?: string }) => {
         if (busy) return;
+        setFailure(null);
+        setFailOpen(false);
+        const tailBefore = getMixSession(sessionId)?.turns.at(-1)?.id;
         const controller = new AbortController();
         abortRef.current = controller;
+        stoppedRef.current = false;
         setBusy(true);
         busyRef.current = true;
         liveRef.current = "";
         setLive("");
+        liveThinkRef.current = "";
+        setLiveThink("");
         const commit = () => setSession(getMixSession(sessionId));
-        const onDelta = (chunk: string) => {
-            liveRef.current += chunk;
+        const onDelta = (chunk: string, kind?: "think") => {
+            if (kind === "think") liveThinkRef.current += chunk;
+            else liveRef.current += chunk;
             if (liveFrameRef.current) return;
             liveFrameRef.current = window.requestAnimationFrame(() => {
                 liveFrameRef.current = 0;
                 setLive(liveRef.current);
+                setLiveThink(liveThinkRef.current);
             });
         };
         try {
@@ -750,12 +1004,28 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
             // 重说/回溯那几条在第一个 await 之前就落库了，立刻回读让界面先变；
             // 发送那条的落库晚于这一拍（落杯前钩子是异步的），由引擎回调 commit 补上
             commit();
-            await pending;
+            const result = await pending;
             commit();
+            // 停止输出、写出来的那半截存下了：也说一声停了
+            if (stoppedRef.current) onToast("已停止输出");
+            // 写到一半超时 / 断线：写出来的已经存下了，在这条下面标「没写完」
+            const cut = result && typeof result === "object" && "cutOff" in result ? (result as { cutOff?: string; turn?: { id: string } }) : null;
+            if (cut?.cutOff && cut.turn && !stoppedRef.current) setFailure({ turnId: cut.turn.id, message: cut.cutOff, cut: true });
         } catch (error) {
             commit();
             const message = error instanceof Error ? error.message : "生成失败，请重试。";
-            if (!controller.signal.aborted) onToast(message);
+            if (!controller.signal.aborted) {
+                const tail = getMixSession(sessionId)?.turns.at(-1);
+                if (!tail || (opts?.send && tail.id === tailBefore)) {
+                    onToast(message);
+                    const restore = opts?.restore;
+                    if (restore) setInput((current) => current || restore);
+                } else {
+                    setFailure({ turnId: tail.id, message });
+                }
+            } else if (stoppedRef.current) {
+                onToast("已停止输出");
+            }
         } finally {
             if (liveFrameRef.current) {
                 window.cancelAnimationFrame(liveFrameRef.current);
@@ -763,35 +1033,116 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
             }
             liveRef.current = "";
             setLive("");
+            liveThinkRef.current = "";
+            setLiveThink("");
             busyRef.current = false;
             setBusy(false);
         }
     };
 
+    autoOpeningRef.current = () => {
+        const fresh = getMixSession(sessionId);
+        if (!fresh || fresh.openingIndex !== MIX_OPENING_GENERATE || fresh.turns.length) return;
+        stickRef.current = "bottom";
+        void run((signal, _commit, onDelta) => generateMixOpening(sessionId, signal, onDelta));
+    };
+
+    /**
+     * 停止输出：掐断这次请求，已经写出来的那段留下，存成这一轮的回复（写到哪留到哪）。
+     * 一个字正文都还没写出来就停：什么都不存，你刚发的那句留着，想要可以重说或续写。
+     * 退出对局时顺手掐断的不算这个，照旧不存。
+     */
+    const stopGeneration = () => {
+        if (!busyRef.current || !abortRef.current) return;
+        stoppedRef.current = true;
+        stopMixKeepingPartial(abortRef.current);
+    };
+
+    /** 点快捷指令：气泡上只有按钮上的字，输入框里打了一半的话留着不动 */
+    const sendShortcut = (label: string) => {
+        if (busyRef.current) return;
+        setRecipeOpen(false);
+        stickRef.current = "bottom";
+        void run((signal, commit, onDelta) => generateMixReply(sessionId, label, signal, commit, onDelta, { shortcut: label }), { send: true });
+    };
+
+    /** 发一条系统指令：只落库成一张卡、不生成，等下一次开口或续写时一起发给模型 */
+    const sendInstruction = (text: string) => {
+        const trimmed = text.trim();
+        if (!trimmed || busyRef.current) return false;
+        try {
+            addMixInstruction(sessionId, trimmed);
+        } catch (error) {
+            onToast(error instanceof Error ? error.message : "发送失败");
+            return false;
+        }
+        stickRef.current = "bottom";
+        setSession(getMixSession(sessionId));
+        return true;
+    };
+
+    /** 点一条存好的系统指令（指令模式输入栏上面那排）：接在框里已有的后面，另起一行，可以组合几条再发 */
+    const pickQuickInstruction = (text: string) => {
+        const head = input.trimEnd();
+        const next = head ? `${head}\n${text}` : text;
+        setInput(next);
+        requestAnimationFrame(() => {
+            const el = inputRef.current;
+            if (!el) return;
+            el.focus();
+            el.setSelectionRange(next.length, next.length);
+        });
+    };
+
+    const enterInstructionMode = () => {
+        setShortcutPopOpen(false);
+        setInstructionMode(true);
+        requestAnimationFrame(() => inputRef.current?.focus());
+    };
+
+    const setShortcutsPinned = (on: boolean) => {
+        const current = getMixSession(sessionId);
+        if (!current) return;
+        const next: MixSession = { ...current };
+        if (on) next.shortcutsPinned = true;
+        else delete next.shortcutsPinned;
+        saveMixSession(next);
+        setSession(getMixSession(sessionId));
+    };
+
     const handleSend = () => {
         const text = input.trim();
         if (!text) return;
+        if (instructionMode) {
+            if (sendInstruction(text)) {
+                setInput("");
+                setInstructionMode(false);
+            }
+            return;
+        }
         setInput("");
         // 一开口就把落点钉到底：用户那一轮要等落杯前钩子跑完才落库，
         // 这中间界面还是「没人开过口」的样子，不钉住就会被拽回扉页顶上
         stickRef.current = "bottom";
-        void run((signal, commit, onDelta) => generateMixReply(sessionId, text, signal, commit, onDelta));
+        void run((signal, commit, onDelta) => generateMixReply(sessionId, text, signal, commit, onDelta), { send: true, restore: text });
     };
 
     sayRef.current = (text: string) => {
         if (busyRef.current) return;
         stickRef.current = "bottom";
-        void run((signal, commit, onDelta) => generateMixReply(sessionId, text, signal, commit, onDelta));
+        void run((signal, commit, onDelta) => generateMixReply(sessionId, text, signal, commit, onDelta), { send: true });
     };
 
-    const copyTurn = (turn: MixTurn) => {
+    const copyTurn = (turn: MixTurn) => copyText(turn.text);
+
+    const copyText = (text: string) => {
         const done = () => onToast("已复制");
         if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(turn.text).then(done, () => onToast("复制失败"));
+            navigator.clipboard.writeText(text).then(done, () => onToast("复制失败"));
             return;
         }
         const ta = document.createElement("textarea");
-        ta.value = turn.text;
+        ta.value = text;
         document.body.appendChild(ta);
         ta.select();
         try { document.execCommand("copy"); done(); } catch { onToast("复制失败"); }
@@ -843,6 +1194,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
     const editWillTruncate = (turnId: string) => {
         const idx = session.turns.findIndex((t) => t.id === turnId);
         if (idx < 0 || idx === session.turns.length - 1) return false;
+        if (session.turns[idx].role === "system") return false;
         if (session.turns[idx].role === "user") return true;
         return !canReplayMixFrom(session, idx);
     };
@@ -854,6 +1206,190 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         } catch (error) {
             onToast(error instanceof Error ? error.message : "回溯失败");
         }
+    };
+
+    /** 某条消息前面那一条：删 / 重说角色回复时，留到它为止 */
+    const turnBefore = (turnId: string) => {
+        const idx = session.turns.findIndex((t) => t.id === turnId);
+        return idx > 0 ? session.turns[idx - 1] : null;
+    };
+
+    /**
+     * 重说。玩家这句：它之后的全删掉，按这句重新生成回复。
+     * 角色这条：它和之后的全删掉，从前一条接着重新生成（前一条也是角色的，就是续写那种接法）。
+     */
+    const doRetell = (turnId: string) => {
+        const target = session.turns.find((t) => t.id === turnId);
+        if (!target) return;
+        const keep = target.role === "user" ? target : turnBefore(turnId);
+        if (!keep) return;
+        try {
+            truncateMixAfterTurn(sessionId, keep.id);
+            setSession(getMixSession(sessionId));
+        } catch (error) {
+            onToast(error instanceof Error ? error.message : "重说失败");
+            return;
+        }
+        stickRef.current = "bottom";
+        // 留下来的最后一条是你的发言：按它生成；是角色回复或系统指令：接着往下写
+        void run((signal, _commit, onDelta) => (keep.role === "user"
+            ? regenerateMixTail(sessionId, signal, onDelta)
+            : continueMix(sessionId, signal, onDelta)));
+    };
+
+    /** 确认过的重说：最后一条角色回复走原来的重说（换掉它本身），其余的按 doRetell 截断再生成 */
+    const runRetell = (turnId: string) => {
+        const target = session.turns.find((t) => t.id === turnId);
+        if (!target) return;
+        const isLast = session.turns[session.turns.length - 1]?.id === turnId;
+        if (target.role === "assistant" && isLast) {
+            stickRef.current = "bottom";
+            void run((signal, _commit, onDelta) => rerollMixReply(sessionId, signal, onDelta));
+            return;
+        }
+        doRetell(turnId);
+    };
+
+    /** 重说一律先弹窗问一句（长按菜单、输入栏上那颗都一样），手滑点到不至于把这轮冲掉 */
+    const askRetell = (turnId: string) => {
+        if (!session.turns.some((t) => t.id === turnId)) return;
+        setConfirm({ type: "retell", turnId });
+    };
+
+    /**
+     * 输入栏上面那颗「重说」：管最后一条。最后是角色回复就重说它（开场白不算）；
+     * 最后是你的发言（上次没生成出来）就按这句重新生成。
+     */
+    const tailTurn = session.turns[session.turns.length - 1];
+    /** 失败标记只在它挂的那条还是最后一条、而且没在生成时显示 */
+    const failedTail = failure && !busy && tailTurn?.id === failure.turnId ? failure : null;
+
+    /**
+     * 失败那行的「重试」：最后一条是你的发言就按它重新生成，否则让角色接着往下写；
+     * 「定制开场白」的局开场还没写出来（只有系统指令），重试就是再写一段开场
+     */
+    const retryFailure = () => {
+        if (busyRef.current || !tailTurn) return;
+        stickRef.current = "bottom";
+        void run((signal, _commit, onDelta) => (canWriteOpening
+            ? generateMixOpening(sessionId, signal, onDelta)
+            : tailTurn.role === "user"
+                ? regenerateMixTail(sessionId, signal, onDelta)
+                : continueMix(sessionId, signal, onDelta)));
+    };
+    // 「定制开场白」开的局：开场还没写出来（停了 / 失败了），这颗键就是「再写一段开场」
+    const canWriteOpening = session.openingIndex === MIX_OPENING_GENERATE && session.turns.every((t) => t.role === "system");
+    const canQuickRetell = canWriteOpening
+        || (Boolean(tailTurn) && tailTurn?.role !== "system" && (tailTurn?.role === "user" || session.turns.length > 1 || isMixGeneratedOpeningOnly(session)));
+    const quickRetell = () => {
+        if (busy || !canQuickRetell) return;
+        if (canWriteOpening) {
+            stickRef.current = "bottom";
+            void run((signal, _commit, onDelta) => generateMixOpening(sessionId, signal, onDelta));
+            return;
+        }
+        if (tailTurn) askRetell(tailTurn.id);
+    };
+
+    /** 删除这条（角色的、你的都一样）：它和之后的全删掉（中间抽掉一条，后面那些记住的值、机括存储就对不上了） */
+    const doDelete = (turnId: string) => {
+        const keep = turnBefore(turnId);
+        if (keep) {
+            doRewind(keep.id);
+            return;
+        }
+        // 前面一条都没有：删的是开场白，整局回到空白
+        try {
+            clearMixTurns(sessionId);
+            setSession(getMixSession(sessionId));
+        } catch (error) {
+            onToast(error instanceof Error ? error.message : "删除失败");
+        }
+    };
+
+    const openTurnMenu = (turnId: string, clientX: number, clientY: number) => {
+        if (busyRef.current) return;
+        const rect = gameRef.current?.getBoundingClientRect();
+        setTurnMenu({ turnId, x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) });
+    };
+
+    const cancelPress = () => {
+        if (pressRef.current) window.clearTimeout(pressRef.current.timer);
+        pressRef.current = null;
+    };
+
+    /** 长按（手指按住不动一会儿）或右键打开这条消息的菜单；按在按钮、链接、卡片框里的不算 */
+    const pressHandlers = (turnId: string) => ({
+        onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
+            cancelPress();
+            if (busyRef.current || (event.pointerType === "mouse" && event.button !== 0)) return;
+            if ((event.target as HTMLElement).closest("button, a, input, textarea, select, iframe, .mix-ticket-wrap, .mix-trusted-turn, .mix-summary-fold, .mix-think")) return;
+            const { clientX, clientY } = event;
+            pressRef.current = {
+                x: clientX,
+                y: clientY,
+                timer: window.setTimeout(() => {
+                    pressRef.current = null;
+                    openTurnMenu(turnId, clientX, clientY);
+                }, LONG_PRESS_MS),
+            };
+        },
+        onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
+            const press = pressRef.current;
+            if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > LONG_PRESS_SLOP) cancelPress();
+        },
+        onPointerUp: cancelPress,
+        onPointerCancel: cancelPress,
+        onPointerLeave: cancelPress,
+        onContextMenu: (event: ReactMouseEvent<HTMLElement>) => {
+            if ((event.target as HTMLElement).closest("a, input, textarea, iframe")) return;
+            event.preventDefault();
+            cancelPress();
+            openTurnMenu(turnId, event.clientX, event.clientY);
+        },
+    });
+
+    const turnMenuItems = (turnId: string): TurnMenuItem[] => {
+        const idx = session.turns.findIndex((t) => t.id === turnId);
+        const turn = session.turns[idx];
+        if (!turn) return [];
+        const isLast = idx === session.turns.length - 1;
+        const copy: TurnMenuItem = { key: "copy", label: "复制", icon: <Copy size={17} />, onSelect: () => copyTurn(turn) };
+        const edit: TurnMenuItem = { key: "edit", label: "编辑", icon: <Pencil size={17} />, onSelect: () => setEditing({ id: turn.id, draft: mixTurnRawText(turn) }) };
+        const retell: TurnMenuItem = { key: "retell", label: "重说", icon: <RotateCcw size={17} />, onSelect: () => askRetell(turn.id) };
+        const del: TurnMenuItem = { key: "delete", label: "删除", icon: <Trash2 size={17} />, danger: true, onSelect: () => setConfirm({ type: "delete", turnId: turn.id }) };
+        const cont: TurnMenuItem = {
+            key: "continue",
+            label: "续写",
+            icon: <WandSparkles size={17} />,
+            onSelect: () => {
+                stickRef.current = "bottom";
+                void run((signal, _commit, onDelta) => continueMix(sessionId, signal, onDelta));
+            },
+        };
+        // 系统指令：删（只删这一张）/ 复制 / 编辑；排在最后时可以续写——不用开口，让角色照着指令接着写
+        if (turn.role === "system") {
+            return [del, copy, edit, ...(isLast ? [cont] : [])];
+        }
+        if (turn.role === "user") {
+            // 删你这句 = 留到它前一条为止；它前面一条都没有（没开场白的第一句）就不给删
+            return [
+                ...(idx > 0 ? [del] : []),
+                copy,
+                ...(isLast ? [] : [{ key: "rewind", label: "回溯", icon: <History size={17} />, onSelect: () => setConfirm({ type: "rewind", turnId: turn.id }) }]),
+                edit,
+                retell,
+            ];
+        }
+        // 开场白（第一条）能删（删了对局回到空白），不能重说——AI 写的那段除外；续写只接在最后一条后面
+        const opening = idx === 0 && !(isLast && isMixGeneratedOpeningOnly(session));
+        return [
+            del,
+            ...(opening ? [] : [retell]),
+            copy,
+            edit,
+            ...(isLast ? [cont] : []),
+        ];
     };
 
     const saveEdit = () => {
@@ -963,8 +1499,9 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
             onToast("已移出，下一轮生效。");
             return;
         }
-        // 追加在末尾：叠放是按顺序依次生效的，新加的排在已有的后面
-        writeSlot(kind, [...entries, { materialId }]);
+        // 追加在末尾：叠放是按顺序依次生效的，新加的排在已有的后面；材料写了默认生效条件就带上
+        const material = getMixMaterial(materialId);
+        writeSlot(kind, [...entries, material ? mixEntryFor(material) : { materialId }]);
         onToast("已加入，下一轮生效。");
     };
 
@@ -1014,19 +1551,42 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         // 材料已删又没快照的老轮：退回第一件的皮，至少有得看
         return fallback;
     };
-    const turnTicketFrames = (turn: MixTurn): TurnFrame[] =>
-        mixTurnTicketBlocks(turn)
-            .map((block, i) => ({ key: `t${i}`, html: blockSkin("ticket", block.id, assets.tickets) ?? "", raw: block.raw }))
-            .filter((f) => f.html && f.raw);
-    const turnEncoreFrames = (turn: MixTurn): TurnFrame[] =>
-        mixTurnEncoreBlocks(turn)
-            .map((block, i) => ({ key: `e${i}`, html: blockSkin("encore", block.id, assets.aiEncores) ?? "", raw: block.raw }))
-            .filter((f) => f.html && f.raw);
+    /**
+     * 这一轮的块按原文定位，分成正文前 / 正文后两组。原文里找不到的块
+     * （老数据、机括改过内容）退回老摆法：状态栏排在正文前最上面、小剧场排在正文后最下面。
+     */
+    const turnFrames = (turn: MixTurn): TurnFrames => {
+        const tickets = mixTurnTicketBlocks(turn);
+        const encores = mixTurnEncoreBlocks(turn);
+        const places = placeMixBlocks(turn.rawText, tickets, encores);
+        const all = [
+            ...tickets.map((block, i) => ({
+                frame: { key: `t${i}`, kind: "ticket" as const, html: blockSkin("ticket", block.id, assets.tickets) ?? "", raw: block.raw },
+                place: places.tickets[i] ?? { before: true, order: -1e6 + i },
+            })),
+            ...encores.map((block, i) => ({
+                frame: { key: `e${i}`, kind: "encore" as const, html: blockSkin("encore", block.id, assets.aiEncores) ?? "", raw: block.raw },
+                place: places.encores[i] ?? { before: false, order: 1e9 + i },
+            })),
+        ].filter((item) => item.frame.html && item.frame.raw).sort((a, b) => a.place.order - b.place.order);
+        const later = all.filter((item) => !item.place.before);
+        return {
+            before: all.filter((item) => item.place.before).map((item) => item.frame),
+            inside: later.flatMap((item) => ("next" in item.place && item.place.next ? [{ frame: item.frame, next: item.place.next }] : [])),
+            after: later.filter((item) => !("next" in item.place && item.place.next)).map((item) => item.frame),
+        };
+    };
+
+    // 这一局的 API：单独选过、而且那条还在 = own；没选或被删了就跟独家特调 API 走（没配独家特调 API 就跟全局默认）
+    const apiConfigs = loadApiConfigs();
+    const ownApi = session.apiConfigId ? apiConfigs.find((c) => c.id === session.apiConfigId) : undefined;
+    const globalApi = resolveMixApiConfig(null);
+    const followLabel = loadMixDefaultApi() ? "跟随独家特调" : "跟随全局";
+    const apiName = (config: { name?: string; provider?: string } | null | undefined) => config ? config.name || config.provider || "未命名" : "";
 
     const lastTurn = session.turns[session.turns.length - 1];
-    const canReroll = !busy && lastTurn?.role === "assistant" && session.turns.length > 1;
 
-    /** 背景观感微调：蒙版提亮（0=原样，100=无蒙版）与封面模糊，按局保存 */
+    /** 背景观感微调：背景透明（滑块往右封面越淡，最右只剩背景色；存的 mask 是它取反）与封面模糊，按局保存 */
     const [bgTuneOpen, setBgTuneOpen] = useState(false);
     const bgTune = session.bgTune ?? { mask: 0, blur: 0 };
     const setBgTune = (next: { mask: number; blur: number }) => {
@@ -1035,15 +1595,15 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         setSession(updated);
     };
     const bgStyle: CSSProperties & Record<string, string> = {
-        ...(assets.cover ? { backgroundImage: `url(${assets.cover})` } : {}),
+        ...(customBg || assets.cover ? { backgroundImage: `url(${customBg || assets.cover})` } : {}),
         "--mix-bg-mask": String(Math.max(0, 1 - bgTune.mask / 100)),
-        // 负亮度 = 蒙版全开之外再压一层匀黑（-40 → 0.4），比默认三段蒙版更暗
-        "--mix-bg-dim": String(Math.max(0, -bgTune.mask) / 100),
+        // 比默认还浓 = 再盖一层背景色（-40 → 0.4，-100 → 整个盖住，看不到封面）
+        "--mix-bg-dim": String(Math.min(1, Math.max(0, -bgTune.mask) / 100)),
         "--mix-bg-blur": `${bgTune.blur}px`,
     };
 
     return (
-        <div className="mix-game mix-garnish-scope" style={stateCssVars}>
+        <div className="mix-game mix-garnish-scope" style={stateCssVars} ref={gameRef}>
             {/* 装饰是可分享材料里唯一直接进主文档的代码，注入前先收口到本画面 */}
             {assets.garnishCss ? <style>{scopeMixCss(assets.garnishCss)}</style> : null}
             <div className="mix-game-bg" style={bgStyle} />
@@ -1075,14 +1635,15 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                     <div className="mix-bgtune-mask" onClick={() => setBgTuneOpen(false)} />
                     <div className="mix-bgtune">
                         <label className="mix-bgtune-row">
-                            <span>蒙版亮度</span>
+                            <span>背景透明</span>
+                            {/* 往右越浓、拉到最右只剩背景色；存的 mask 是取反的（老局的值照旧） */}
                             <input
                                 type="range"
-                                min={-40}
+                                min={-100}
                                 max={100}
                                 step={1}
-                                value={bgTune.mask}
-                                onChange={(e) => setBgTune({ ...bgTune, mask: Number(e.target.value) })}
+                                value={-bgTune.mask}
+                                onChange={(e) => setBgTune({ ...bgTune, mask: -Number(e.target.value) })}
                             />
                         </label>
                         <label className="mix-bgtune-row">
@@ -1164,26 +1725,28 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                 ) : null}
                 {session.turns.slice(hiddenTurnCount).map((turn, offset) => {
                     const idx = hiddenTurnCount + offset;
-                    const isLast = idx === session.turns.length - 1;
-                    const actions = (
-                        <TurnActions
-                            align={turn.role === "user" ? "right" : "left"}
-                            disabled={busy}
-                            canRewind={!isLast}
-                            onCopy={() => copyTurn(turn)}
-                            onRewind={() => setConfirm({ type: "rewind", turnId: turn.id })}
-                            onEdit={() => setEditing({ id: turn.id, draft: mixTurnRawText(turn) })}
-                            key={`act-${turn.id}`}
-                        />
-                    );
+                    // 长按（电脑上右键）出菜单：复制 / 回溯 / 编辑 / 重说 / 删除 / 续写，按的那条亮一下
+                    const pressed = turnMenu?.turnId === turn.id ? "true" : undefined;
+                    // data-mix-round：「上一轮 / 下一轮」的落点是你发出去的每一句（和剧情一样，开场白不算一轮，滚到顶就是它）
+                    // 系统指令：一张卡，不算一轮（不当「上一轮 / 下一轮」的落点）
+                    if (turn.role === "system") {
+                        return (
+                            <div className="mix-instruct-turn" data-turn-id={turn.id} key={turn.id}>
+                                <div className="mix-instruct-card" data-pressed={pressed} {...pressHandlers(turn.id)}>
+                                    <div className="mix-instruct-card-title"><SquareTerminal size={13} />系统指令</div>
+                                    <div className="mix-instruct-card-text">{turn.text}</div>
+                                </div>
+                            </div>
+                        );
+                    }
                     return turn.role === "user" ? (
-                        <div className="mix-user-turn" data-with-actions="true" data-turn-id={turn.id} key={turn.id}>
-                            <div className="mix-user-bubble">{turn.text}</div>
-                            {actions}
+                        <div className="mix-user-turn" data-turn-id={turn.id} data-mix-round="true" data-failed={failedTail?.turnId === turn.id ? "true" : undefined} key={turn.id}>
+                            {failedTail?.turnId === turn.id ? <span className="mix-fail-mark" aria-label="没调出来">!</span> : null}
+                            <div className="mix-user-bubble" data-pressed={pressed} {...pressHandlers(turn.id)}>{turn.text}</div>
                         </div>
                     ) : (
-                        <div className="mix-assistant-turn" key={turn.id} data-turn={turn.id} data-turn-id={turn.id}>
-                            <AssistantTurn turn={turn} ticketFrames={turnTicketFrames(turn)} encoreFrames={turnEncoreFrames(turn)} filterRules={assets.filterRules} state={turn.state} dialogue={dialogueFor(turn.id)} />
+                        <div className="mix-assistant-turn" key={turn.id} data-turn={turn.id} data-turn-id={turn.id} data-pressed={pressed} {...pressHandlers(turn.id)}>
+                            <AssistantTurn turn={turn} frames={turnFrames(turn)} filterRules={assets.filterRules} state={turn.state} dialogue={dialogueFor(turn.id)} opening={idx === 0} />
                             {/* 信任模式机括的坑位：prose 拿这一轮的正文容器本身，turn 在正文下方给一块 */}
                             {trustedBase ? trustedMechanisms.map((material) => {
                                 const shownText = applyMixFilterRules(turn.text, assets.filterRules, "display");
@@ -1196,20 +1759,52 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                                     </div>
                                 );
                             }) : null}
-                            {actions}
                         </div>
                     );
                 })}
-                {busy ? (() => {
-                    // 流式过程中同样过一遍「仅显示」滤网，写出来的样子和落库后一致
-                    const shown = applyMixFilterRules(mixStreamText(live), assets.filterRules, "display");
-                    return shown ? (
-                        <div className="mix-live-turn">
-                            <MixProseView text={shown} streaming />
+                {failedTail ? (() => {
+                    // 失败那一行：挂在最后一条下面。最后一条是你的发言，感叹号已经画在气泡旁边；
+                    // 不是（续写失败之类），感叹号就放在这行开头，整行靠左
+                    // 写到一半断掉的（cut）：上面那条就是写出来的部分，这行写「没写完」，按钮是续写
+                    const cut = Boolean(failedTail.cut);
+                    const info = describeMixFailure(failedTail.message, cut);
+                    const solo = tailTurn?.role !== "user";
+                    return (
+                        <div className="mix-fail-note" data-solo={solo ? "true" : undefined} data-cut={cut ? "true" : undefined}>
+                            <div className="mix-fail-line">
+                                {solo ? <span className="mix-fail-mark" aria-hidden="true">!</span> : null}
+                                <span className="mix-fail-title">{cut ? "没写完" : "没调出来"}</span>
+                                <span className="mix-fail-reason"> · {info.code ? `${info.code} ` : ""}{info.reason}</span>
+                                <button type="button" className="mix-fail-act" data-act="retry" onClick={retryFailure}>{cut ? "续写" : "重试"}</button>
+                                <button type="button" className="mix-fail-act" data-act="detail" onClick={() => setFailOpen((open) => !open)}>{failOpen ? "收起" : "看报错"}</button>
+                            </div>
+                            {failOpen ? (
+                                <div className="mix-fail-raw">
+                                    <pre>{failedTail.message}</pre>
+                                    <button type="button" className="mix-fail-copy" onClick={() => copyText(failedTail.message)}><Copy size={12} />复制</button>
+                                </div>
+                            ) : null}
                         </div>
-                    ) : (
+                    );
+                })() : null}
+                {busy ? (() => {
+                    // 模型写在正文开头的 <think> 先拆出来，和接口单独回传的思维链并成一颗折叠条
+                    const split = splitMixThinkStreaming(mixStreamText(live));
+                    const thinking = [liveThink.trim(), split.think].filter(Boolean).join("\n\n");
+                    // 流式过程中同样过一遍「仅显示」滤网，写出来的样子和落库后一致
+                    const streamed = applyMixFilterRules(split.text, assets.filterRules, "display");
+                    // 写到末尾的剧情摘要先不露出来，落库后再画成折叠条
+                    const shown = streamed.includes("<summary>") ? stripMixSummaryStreaming(streamed) : streamed;
+                    const dots = (
                         <div className="mix-game-thinking" aria-label="生成中">
                             <span /><span /><span />
+                        </div>
+                    );
+                    if (!thinking && !shown) return dots;
+                    return (
+                        <div className="mix-live-turn">
+                            <ThinkFold text={thinking} live={!shown} />
+                            {shown ? <MixProseView text={shown} streaming /> : dots}
                         </div>
                     );
                 })() : null}
@@ -1293,6 +1888,26 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                     ))}
                 </div>
             ) : null}
+            {/* 输入栏上面那排快捷键：重说最后一条、换这一局的 API。零高度的一行，键浮在正文最底下 */}
+            <div className="mix-game-quickbar">
+                <div className="mix-game-quickbar-inner">
+                    <button type="button" className="mix-quick-chip" data-kind="retell" onClick={quickRetell} disabled={busy || !canQuickRetell}>
+                        <RotateCcw size={13} />
+                        <span>重说</span>
+                    </button>
+                    <button
+                        type="button"
+                        className="mix-quick-chip"
+                        data-kind="api"
+                        data-own={ownApi ? "true" : undefined}
+                        onClick={() => setApiPickerOpen(true)}
+                        disabled={busy}
+                        title="这一局用哪个 API"
+                    >
+                        <span>{apiName(ownApi ?? globalApi) || "选 API"}</span>
+                    </button>
+                </div>
+            </div>
             {!panelsHidden && [...slotGroups["inputbar-left"], ...slotGroups["inputbar-right"]].some(({ material }) => dockOpen[material.id]) ? (
                 <div className="mix-dock-drop" data-from="input">
                     {[...slotGroups["inputbar-left"], ...slotGroups["inputbar-right"]].filter(({ material }) => dockOpen[material.id]).map(({ material, layout }) => (
@@ -1315,7 +1930,44 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                     ))}
                 </div>
             ) : null}
-            <div className="mix-game-inputbar">
+            {/* 右下角「上一轮 / 下一轮」：和剧情 App 同一个组件，滑动时出现、停下淡出；
+                往回翻到收起的轮次，先展开更早的一批再跳 */}
+            {session.turns.length > 1 ? (
+                <StoryRoundJump
+                    key={sessionId}
+                    scrollRef={scrollRef}
+                    revision={`${sessionId}:${hiddenTurnCount}:${session.turns.length}:${lastTurn?.id ?? ""}`}
+                    hiddenHasRound={session.turns.slice(0, hiddenTurnCount).some((turn) => turn.role === "user")}
+                    onLoadMore={loadMoreTurns}
+                    roundSelector="[data-mix-round]"
+                    composerSelector=".mix-game-inputbar"
+                    className="mix-round-jump"
+                    buttonClassName="mix-round-jump-btn"
+                    flashClassName="mix-round-flash"
+                    menuToggleClassName="mix-round-jump-menu-toggle"
+                />
+            ) : null}
+            <div
+                className="mix-game-inputbar"
+                data-instruct={instructionMode ? "true" : undefined}
+                data-idle={shortcutKeyShown && !busy ? "true" : undefined}
+            >
+                {/* 指令模式：输入栏顶上一行——「系统指令」、存好的几条（点了接进框里）、× 切回 */}
+                {instructionMode ? (
+                    <div className="mix-instruct-strip">
+                        <span className="mix-instruct-strip-title"><SquareTerminal size={13} />系统指令</span>
+                        <div className="mix-instruct-strip-chips">
+                            {quickInstructions.length ? quickInstructions.map((text) => (
+                                <button type="button" className="mix-shortcut-chip" key={text} onClick={() => pickQuickInstruction(text)}>
+                                    <span>{text}</span>
+                                </button>
+                            )) : <span className="mix-instruct-strip-empty">常用的可以在修改方案里存</span>}
+                        </div>
+                        <button type="button" className="mix-instruct-strip-close" onClick={() => setInstructionMode(false)} aria-label="退出指令模式">
+                            <X size={15} />
+                        </button>
+                    </div>
+                ) : null}
                 {slotGroups["inputbar-left"].map(({ material, layout }) => (
                     <button
                         key={material.id}
@@ -1329,17 +1981,8 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                         {layout.icon || "◈"}
                     </button>
                 ))}
-                <button
-                    type="button"
-                    className="mix-icon-btn"
-                    onClick={() => void run((signal, _commit, onDelta) => rerollMixReply(sessionId, signal, onDelta))}
-                    disabled={!canReroll}
-                    aria-label="重说"
-                    title="重说"
-                >
-                    <RotateCcw size={18} />
-                </button>
                 <textarea
+                    ref={inputRef}
                     className="mix-game-input"
                     rows={1}
                     value={input}
@@ -1350,19 +1993,9 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                             handleSend();
                         }
                     }}
-                    placeholder={busy ? "调制中…" : "说点什么…"}
+                    placeholder={busy ? "调制中…" : instructionMode ? "输入系统指令" : "说点什么…"}
                     disabled={busy}
                 />
-                <button
-                    type="button"
-                    className="mix-icon-btn"
-                    onClick={() => void run((signal, _commit, onDelta) => continueMix(sessionId, signal, onDelta))}
-                    disabled={busy}
-                    aria-label="继续生成"
-                    title="继续生成"
-                >
-                    <WandSparkles size={18} />
-                </button>
                 {slotGroups["inputbar-right"].map(({ material, layout }) => (
                     <button
                         key={material.id}
@@ -1376,21 +2009,239 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                         {layout.icon || "◈"}
                     </button>
                 ))}
-                <button type="button" className="mix-send-btn" onClick={handleSend} disabled={busy || !input.trim()} aria-label="发送">
-                    <Send size={16} />
-                </button>
+                {/* 闪电键和发送键两颗都在：默认样式按输入栏的 data-idle 只露一颗（空着露闪电、打字露发送）；
+                    美化想让发送键常驻、把闪电挪到别处（比如画成宝箱），反过来写这两条就行 */}
+                {!instructionMode ? (
+                    <button
+                        type="button"
+                        ref={shortcutKeyRef}
+                        className="mix-send-btn mix-shortcut-key"
+                        data-on={shortcutPopOpen ? "true" : undefined}
+                        onClick={() => setShortcutPopOpen((v) => !v)}
+                        disabled={busy}
+                        aria-label="快捷指令"
+                        aria-expanded={shortcutPopOpen}
+                    >
+                        <Zap size={16} />
+                    </button>
+                ) : null}
+                {/* 生成中发送键换成停止键（mix-stop-key，还带着 mix-send-btn 的样子）；这时输入栏不算空着，闪电让位 */}
+                {busy ? (
+                    <button type="button" className="mix-send-btn mix-stop-key" onClick={stopGeneration} aria-label="停止输出" title="停止输出">
+                        <Square size={13} fill="currentColor" />
+                    </button>
+                ) : (
+                    <button type="button" className="mix-send-btn" onClick={handleSend} disabled={!input.trim()} aria-label="发送">
+                        <Send size={16} />
+                    </button>
+                )}
+                {shortcutPopOpen ? (
+                    <div className="mix-shortcut-pop" ref={shortcutPopRef} role="menu">
+                        <button type="button" role="menuitem" className="mix-shortcut-chip" data-kind="instruction" onClick={enterInstructionMode}>
+                            <SquareTerminal size={13} />
+                            <span>系统指令…</span>
+                        </button>
+                        {/* 快捷指令都画出来，没开「输入栏常驻」的由默认样式藏掉（data-pinned）；
+                            美化要把它们收进自己的入口，可以无视这个开关全部露出来，data-label 能按名字配图标 */}
+                        {shortcuts.map((label) => (
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="mix-shortcut-chip"
+                                data-kind="shortcut"
+                                data-label={label}
+                                data-pinned={session.shortcutsPinned ? "true" : undefined}
+                                key={label}
+                                onClick={() => { setShortcutPopOpen(false); sendShortcut(label); }}
+                            >
+                                <Zap size={13} />
+                                <span>{label}</span>
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
             </div>
+
+            {apiPickerOpen ? (
+                <AppApiPickerDialog
+                    title="这一局用哪个 API"
+                    skin={MIX_API_SKIN}
+                    custom={{
+                        selected: ownApi?.id,
+                        inheritLabel: globalApi ? `${followLabel}：${apiName(globalApi)}` : followLabel,
+                        onPick: (id) => {
+                            patchMixSessionMeta(sessionId, { apiConfigId: id });
+                            setSession(getMixSession(sessionId));
+                        },
+                    }}
+                    onClose={() => setApiPickerOpen(false)}
+                />
+            ) : null}
 
             {/* 修改方案：换本局的槽位材料 */}
             {recipeOpen ? (
                 <div className="mix-sheet-mask" onClick={() => setRecipeOpen(false)}>
                     <div className="mix-sheet" onClick={(e) => e.stopPropagation()}>
                         <div className="mix-sheet-head">
-                            <div className="mix-sheet-title">修改方案</div>
+                            <div className="mix-sheet-title mix-sheet-title-row">
+                                修改方案
+                                <button
+                                    type="button"
+                                    className="mix-title-info"
+                                    data-on={recipeNoteOpen ? "true" : undefined}
+                                    aria-expanded={recipeNoteOpen}
+                                    aria-label="修改方案说明"
+                                    onClick={() => setRecipeNoteOpen((v) => !v)}
+                                >
+                                    <Info size={15} />
+                                </button>
+                            </div>
                             <button type="button" className="mix-icon-btn" onClick={() => setRecipeOpen(false)} aria-label="关闭"><X size={18} /></button>
                         </div>
                         <div className="mix-sheet-body">
-                            <div className="mix-struct-note">只改这一局，下一轮生成时生效，已写出的内容不变；不影响吧台里保存的方案。</div>
+                            {recipeNoteOpen ? (
+                                <div className="mix-struct-note mix-recipe-note">
+                                    只改这一局，下一轮生成时生效，已写出的内容不变；不影响吧台里保存的方案。
+                                    <br />
+                                    下面的槽位左右滑动切换，点槽位整理材料、顺序与生效条件。
+                                </div>
+                            ) : null}
+                            <button type="button" className="mix-api-row" onClick={() => setApiPickerOpen(true)}>
+                                <span className="mix-api-row-label">本局 API</span>
+                                <span className="mix-api-row-value" data-own={ownApi ? "true" : undefined}>
+                                    {ownApi ? apiName(ownApi) : globalApi ? `${followLabel} · ${apiName(globalApi)}` : "还没有 API"}
+                                </span>
+                                <ChevronRight size={15} />
+                            </button>
+                            <button type="button" className="mix-api-row mix-memory-row" onClick={() => { setRecipeOpen(false); setMemoryOpen(true); }}>
+                                <span className="mix-api-row-label">本局记忆</span>
+                                <span className="mix-api-row-value" data-own={mixSessionMemoryOwn(session.id) ? "true" : undefined}>
+                                    {describeMixMemory(session)}
+                                </span>
+                                <ChevronRight size={15} />
+                            </button>
+                            {/* 这一局的背景图：点整行选图，换掉角色卡封面；自己传过的右边多一个「恢复」 */}
+                            <div className="mix-bg-row">
+                                <button type="button" className="mix-api-row" onClick={() => bgFileRef.current?.click()}>
+                                    <span className="mix-api-row-label">本局背景图</span>
+                                    <span className="mix-api-row-value" data-own={customBg ? "true" : undefined}>
+                                        {customBg ? "自己上传的 · 点换一张" : assets.cover ? "用角色卡封面 · 点上传" : "还没有 · 点上传"}
+                                    </span>
+                                    {customBg ? <img className="mix-bg-row-thumb" src={customBg} alt="" /> : <ImagePlus size={15} />}
+                                </button>
+                                {customBg ? (
+                                    <button
+                                        type="button"
+                                        className="mix-dock-chip"
+                                        onClick={() => { saveMixSessionBg(sessionId, null); setCustomBg(""); onToast("这一局换回角色卡封面了。"); }}
+                                    >
+                                        恢复
+                                    </button>
+                                ) : null}
+                                <input
+                                    ref={bgFileRef}
+                                    type="file"
+                                    accept="image/*"
+                                    hidden
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = "";
+                                        if (!file) return;
+                                        readCoverFile(file, 1280)
+                                            .then((dataUrl) => { saveMixSessionBg(sessionId, dataUrl); setCustomBg(dataUrl); })
+                                            .catch(() => onToast("图片读取失败，换一张试试。"));
+                                    }}
+                                />
+                            </div>
+                            {/* 快捷指令：方案里设了「点快捷指令」条件的材料各出一颗，点了就发（气泡只显示按钮上的字）。
+                                「输入栏常驻」开着时输入栏附近也摆一份，关着就只在这里 */}
+                            <div className="mix-shortcut-box">
+                                <div className="mix-shortcut-head">
+                                    <span className="mix-api-row-label">快捷指令</span>
+                                    <span className="mix-shortcut-pin">输入栏常驻</span>
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={Boolean(session.shortcutsPinned)}
+                                        aria-label="快捷指令常驻在输入栏"
+                                        className="mix-switch"
+                                        data-on={session.shortcutsPinned ? "true" : undefined}
+                                        onClick={() => setShortcutsPinned(!session.shortcutsPinned)}
+                                    >
+                                        <span />
+                                    </button>
+                                </div>
+                                {shortcuts.length || quickInstructions.length ? (
+                                    <div className="mix-shortcut-rows">
+                                        {/* 一行一条：这局的快捷指令（⚡）在前，存好的系统指令在后；点整行就发 */}
+                                        {shortcuts.map((label) => (
+                                            <button type="button" className="mix-shortcut-row" key={label} disabled={busy} onClick={() => sendShortcut(label)}>
+                                                <Zap size={14} />
+                                                <span>{label}</span>
+                                            </button>
+                                        ))}
+                                        {/* 存好的系统指令：点了直接发成一张指令卡；右边 × 从列表里删掉 */}
+                                        {quickInstructions.map((text) => (
+                                            <div className="mix-shortcut-row mix-instruct-row" key={`i:${text}`} data-disabled={busy ? "true" : undefined}>
+                                                <button
+                                                    type="button"
+                                                    className="mix-instruct-row-send"
+                                                    disabled={busy}
+                                                    onClick={() => { if (sendInstruction(text)) setRecipeOpen(false); }}
+                                                >
+                                                    <SquareTerminal size={14} />
+                                                    <span>{text}</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="mix-instruct-row-del"
+                                                    aria-label="删除这条存好的系统指令"
+                                                    onClick={() => setQuickInstructions(saveMixQuickInstructions(quickInstructions.filter((item) => item !== text)))}
+                                                >
+                                                    <X size={14} />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <div className="mix-shortcut-empty">还没有快捷指令，在槽位的「什么时候出现」里选「点快捷指令」</div>
+                                )}
+                                {/* 写一条系统指令：存起来下次点，或者直接发 */}
+                                <div className="mix-instruct-add">
+                                    <textarea
+                                        ref={instructDraftRef}
+                                        className="mix-instruct-add-input"
+                                        rows={1}
+                                        value={instructDraft}
+                                        placeholder="输入系统指令"
+                                        onChange={(e) => setInstructDraft(e.target.value)}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="mix-dock-chip"
+                                        disabled={!instructDraft.trim()}
+                                        onClick={() => {
+                                            setQuickInstructions(saveMixQuickInstructions([...quickInstructions, instructDraft]));
+                                            setInstructDraft("");
+                                        }}
+                                    >
+                                        保存
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="mix-dock-chip"
+                                        data-on="true"
+                                        disabled={!instructDraft.trim() || busy}
+                                        onClick={() => {
+                                            if (!sendInstruction(instructDraft)) return;
+                                            setInstructDraft("");
+                                            setRecipeOpen(false);
+                                        }}
+                                    >
+                                        发送
+                                    </button>
+                                </div>
+                            </div>
                             <div className="mix-panel-ops">
                                 {panels.length ? (
                                     <>
@@ -1402,36 +2253,12 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                                         </button>
                                     </>
                                 ) : null}
-                                <button
-                                    type="button"
-                                    className="mix-dock-chip"
-                                    data-on={session.historyLimit || histOpen ? "true" : undefined}
-                                    onClick={() => setHistOpen((v) => !v)}
-                                >
-                                    {session.historyLimit ? `回传近 ${session.historyLimit} 轮` : "回传全部历史"}
-                                </button>
                                 {mixSlotEntries(session.recipe.slots, "filter").length ? (
                                     <button type="button" className="mix-dock-chip" disabled={busy} onClick={() => setConfirm({ type: "refilter" })}>
                                         对历史重跑滤网
                                     </button>
                                 ) : null}
                             </div>
-                            {histOpen ? (
-                                <div className="mix-histlimit">
-                                    <span>回传轮数</span>
-                                    <input
-                                        type="range"
-                                        min={2}
-                                        max={60}
-                                        step={1}
-                                        value={session.historyLimit ?? 60}
-                                        onChange={(e) => setHistoryLimit(Number(e.target.value))}
-                                    />
-                                    <b>{session.historyLimit ?? "不限"}</b>
-                                    <button type="button" className="mix-dock-chip" onClick={() => setHistoryLimit(undefined)}>不限</button>
-                                </div>
-                            ) : null}
-                            <div className="mix-bar-hint">左右滑动切换槽位 · 点击槽位整理材料、顺序与生效条件</div>
                             <div className="mix-wheel" ref={wheelRef} onScroll={handleWheelScroll}>
                                 {MIX_SLOT_ORDER.map((kind) => {
                                     const stack = mixSlotEntries(session.recipe.slots, kind);
@@ -1461,11 +2288,11 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                                             <div className="mix-slot-body">
                                                 {mat ? (
                                                     <>
-                                                        {mat.cover ? (
+                                                        {mat.cover && mat.kind !== "persona" ? (
                                                             // eslint-disable-next-line @next/next/no-img-element
                                                             <img className="mix-slot-cover" src={mat.cover} alt={mat.name} />
                                                         ) : (
-                                                            <div className="mix-slot-glyph"><KindGlyph kind={kind} size={34} /></div>
+                                                            <div className="mix-slot-glyph"><MixKindAvatar kind={kind} avatar={mat.kind === "persona" ? mat.cover : undefined} size={34} avatarSize={96} /></div>
                                                         )}
                                                         <div className="mix-slot-name">{mat.name}{extra > 0 ? ` +${extra}` : ""}</div>
                                                         {mat.hook ? <div className="mix-slot-hook">{mat.hook}</div> : null}
@@ -1534,7 +2361,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                                 ) : null}
                                 {listMixPickables(slotPick).map((m) => (
                                     <div className="mix-mat-row" data-kind={m.kind} onClick={() => toggleSlotItem(slotPick, m.id)} key={m.id}>
-                                        <div className="mix-mat-row-glyph"><KindGlyph kind={m.kind} size={22} /></div>
+                                        <div className="mix-mat-row-glyph"><MixKindAvatar kind={m.kind} avatar={m.kind === "persona" ? m.cover : undefined} size={22} avatarSize={44} /></div>
                                         <div className="mix-mat-info">
                                             <div className="mix-mat-name">
                                                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{m.name}</span>
@@ -1569,19 +2396,102 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                 </div>
             ) : null}
 
+            {memoryOpen ? (
+                <MixMemorySheet
+                    session={session}
+                    onSummaryMemory={setSummaryMemory}
+                    onOpenSummaries={() => { setMemoryOpen(false); setSummaryOpen(true); }}
+                    onHistoryLimit={setHistoryLimit}
+                    onToast={onToast}
+                    onClose={() => setMemoryOpen(false)}
+                />
+            ) : null}
+
+            {/* 剧情摘要：这一局每条 AI 回复一行，点开就地改；改的是那一轮正文里的 <summary> */}
+            {summaryOpen ? (() => {
+                const { short, raw } = mixShortTerm(session);
+                const rows = listMixSummaryRows(session.turns, raw, short);
+                const { shortOn, shortRounds } = resolveMixMemoryConfig(session.id);
+                const close = () => { setSummaryOpen(false); setSummaryEdit(null); };
+                const saveSummary = () => {
+                    if (!summaryEdit) return;
+                    try {
+                        setSession(setMixTurnSummary(sessionId, summaryEdit.id, summaryEdit.draft));
+                        setSummaryEdit(null);
+                    } catch (err) {
+                        onToast(err instanceof Error ? err.message : "保存失败。");
+                    }
+                };
+                return (
+                    <div className="mix-sheet-mask" onClick={close}>
+                        <div className="mix-sheet" onClick={(e) => e.stopPropagation()}>
+                            <div className="mix-sheet-head">
+                                <div className="mix-sheet-title">剧情摘要</div>
+                                <button type="button" className="mix-icon-btn" onClick={close} aria-label="关闭"><X size={18} /></button>
+                            </div>
+                            <div className="mix-sheet-body">
+                                <div className="mix-struct-note">
+                                    {!session.summaryMemory ? "还没开：修改方案 → 本局记忆 → 剧情摘要。"
+                                        : !session.historyLimit ? "回传原文不限，摘要先存着。"
+                                        : `最近 ${session.historyLimit} 轮发原文，更早的只发摘要${shortOn ? `，${shortRounds} 轮以前的不发` : ""}。`}
+                                </div>
+                                <div className="mix-summary-list">
+                                    {rows.map((row) => (
+                                        <div className="mix-summary-row" key={row.turnId} data-window={row.inWindow ? "true" : undefined}>
+                                            <div className="mix-summary-row-head">
+                                                <span>{row.label}</span>
+                                                <i>{row.inWindow ? "发原文" : row.inShort && row.summary ? "发摘要" : "不发"}</i>
+                                            </div>
+                                            {summaryEdit?.id === row.turnId ? (
+                                                <>
+                                                    <textarea
+                                                        className="mix-textarea mix-summary-input"
+                                                        value={summaryEdit.draft}
+                                                        autoFocus
+                                                        onChange={(e) => setSummaryEdit({ id: row.turnId, draft: e.target.value })}
+                                                    />
+                                                    <div className="mix-turn-edit-actions">
+                                                        <button type="button" className="mix-dock-chip" onClick={() => setSummaryEdit(null)}>取消</button>
+                                                        <button type="button" className="mix-dock-chip" data-on="true" onClick={saveSummary}>保存</button>
+                                                    </div>
+                                                </>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    className="mix-summary-row-text"
+                                                    data-empty={row.summary ? undefined : "true"}
+                                                    disabled={busy}
+                                                    onClick={() => setSummaryEdit({ id: row.turnId, draft: row.summary })}
+                                                >
+                                                    {row.summary || "没有摘要，点这里补一条"}
+                                                </button>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })() : null}
+
             {/* 局内材料编辑/新建：复用酒柜的创建弹窗。保存逻辑与酒柜同款——
                 保留云端发布关联、机括改完收掉旧沙盒；从「+」新建的顺手放进那一格 */}
             {matEditor ? (
                 <div className="mix-sheet-mask">
                     <div className="mix-sheet" style={{ maxHeight: "92%" }} onClick={(e) => e.stopPropagation()}>
                         <div className="mix-sheet-head">
-                            <div className="mix-sheet-title">{matEditor.initial ? "编辑" : "自建"}{MIX_KIND_LABELS[matEditor.kind]}</div>
+                            <div className="mix-sheet-title">
+                                {matEditor.initial ? "编辑" : "自建"}{MIX_KIND_LABELS[matEditor.kind]}
+                                <MixGuideToggle open={matGuideOpen} onToggle={() => setMatGuideOpen((v) => !v)} />
+                            </div>
                             <button type="button" className="mix-icon-btn" onClick={() => setMatEditor(null)} aria-label="关闭"><X size={18} /></button>
                         </div>
                         <div className="mix-sheet-body">
                             <MixMaterialEditor
                                 key={matEditor.initial?.id ?? "new"}
                                 kind={matEditor.kind}
+                                guideOpen={matGuideOpen}
                                 initial={matEditor.initial}
                                 onSave={(material) => {
                                     // 编辑器不经手发布记账字段，保存时从原件带回来，别把云端关联弄丢
@@ -1592,7 +2502,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                                     if (material.kind === "mechanism") { disposeMixSandboxesForMaterial(material.id); disposeMixTrustedForMaterial(material.id); }
                                     if (matEditor.slot && !matEditor.initial) {
                                         // 从「+」现场新建的就是为这一格建的：保存即入格，排在已有的后面
-                                        writeSlot(matEditor.slot, [...mixSlotEntries(session.recipe.slots, matEditor.slot), { materialId: material.id }]);
+                                        writeSlot(matEditor.slot, [...mixSlotEntries(session.recipe.slots, matEditor.slot), mixEntryFor(material)]);
                                         onToast(`「${material.name}」已入柜并放进本局，下一轮生效。`);
                                     } else {
                                         if (material.kind === "character" && material.id === mixSlotEntries(session.recipe.slots, "character")[0]?.materialId) {
@@ -1676,21 +2586,69 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                         }
                     }}
                 />
-            ) : confirm ? (
-                <MixConfirm
-                    title={confirm.type === "rewind" ? "回溯到这条消息？" : "保存修改？"}
-                    body={confirm.type === "rewind"
-                        ? <>这条消息之后的 {laterCount(confirm.turnId)} 条内容将被删除。{mechanismRewindHint(confirm.turnId)}</>
-                        : `保存后，这条消息之后的 ${laterCount(confirm.turnId)} 条内容将被删除${session.turns.find((t) => t.id === confirm.turnId)?.role === "user" ? "，并重新生成回复" : ""}。`}
-                    confirmText={confirm.type === "rewind" ? "回溯" : "保存"}
-                    tone="danger"
-                    onCancel={() => setConfirm(null)}
-                    onConfirm={() => {
-                        const target = confirm;
-                        setConfirm(null);
-                        if (target.type === "rewind") doRewind(target.turnId);
-                        else saveEdit();
-                    }}
+            ) : confirm ? (() => {
+                const target = session.turns.find((t) => t.id === confirm.turnId);
+                const later = laterCount(confirm.turnId);
+                // 删除（谁的都一样）/ 重说角色回复：留到前一条为止，机括能退多少按前一条算
+                const keepId = confirm.type === "delete" || target?.role === "assistant" ? turnBefore(confirm.turnId)?.id ?? confirm.turnId : confirm.turnId;
+                const mine = target?.role === "user";
+                const instruct = target?.role === "system";
+                const copy = confirm.type === "rewind"
+                    ? { title: "回溯到这条消息？", body: <>这条消息之后的 {later} 条内容将被删除。{mechanismRewindHint(confirm.turnId)}</>, ok: "回溯" }
+                    : confirm.type === "delete" && instruct
+                        ? { title: "删除这条系统指令？", body: <>只删这一条，前后的内容都不动。</>, ok: "删除" }
+                    : confirm.type === "delete" && !mine && !turnBefore(confirm.turnId)
+                        ? {
+                            title: "删除开场白？",
+                            body: <>{later ? `开场白和之后的 ${later} 条内容都会被删除，对局回到空白。` : "删掉后对局是空白的，直接发消息就能开始。"}{mechanismRewindHint(keepId)}</>,
+                            ok: "删除",
+                        }
+                    : confirm.type === "delete"
+                        ? {
+                            title: mine ? "删除这句？" : "删除这条回复？",
+                            body: <>{later ? `${mine ? "这句" : "这条回复"}和之后的 ${later} 条内容都会被删除。` : `${mine ? "这句" : "这条回复"}会被删除。`}{mechanismRewindHint(keepId)}</>,
+                            ok: "删除",
+                        }
+                        : confirm.type === "retell"
+                            ? {
+                                title: "重说？",
+                                body: mine
+                                    ? <>{later ? `这句之后的 ${later} 条内容会被删除，按这句重新生成回复。` : "按这句重新生成回复。"}{mechanismRewindHint(keepId)}</>
+                                    : <>{later ? `这条回复和之后的 ${later} 条内容会被删除，然后重新生成。` : "这条回复会被换掉，重新生成。"}{mechanismRewindHint(keepId)}</>,
+                                ok: "重说",
+                            }
+                            : { title: "保存修改？", body: <>保存后，这条消息之后的 {later} 条内容将被删除{target?.role === "user" ? "，并重新生成回复" : ""}。</>, ok: "保存" };
+                return (
+                    <MixConfirm
+                        title={copy.title}
+                        body={copy.body}
+                        confirmText={copy.ok}
+                        tone="danger"
+                        onCancel={() => setConfirm(null)}
+                        onConfirm={() => {
+                            const current = confirm;
+                            setConfirm(null);
+                            if (current.type === "rewind") doRewind(current.turnId);
+                            else if (current.type === "delete" && instruct) {
+                                try {
+                                    deleteMixInstruction(sessionId, current.turnId);
+                                    setSession(getMixSession(sessionId));
+                                } catch (error) {
+                                    onToast(error instanceof Error ? error.message : "删除失败");
+                                }
+                            }
+                            else if (current.type === "delete") doDelete(current.turnId);
+                            else if (current.type === "retell") runRetell(current.turnId);
+                            else saveEdit();
+                        }}
+                    />
+                );
+            })() : null}
+            {turnMenu ? (
+                <TurnMenu
+                    at={{ x: turnMenu.x, y: turnMenu.y }}
+                    items={turnMenuItems(turnMenu.turnId)}
+                    onClose={() => setTurnMenu(null)}
                 />
             ) : null}
 

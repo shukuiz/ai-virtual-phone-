@@ -8,6 +8,7 @@ import { buildGroupAdminBracketText } from "./group-admin";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { resolveUserIdentity } from "./settings-storage";
+import { groupUserNameResolver } from "./group-user-identities";
 import { loadMemoryConfig } from "./memory-storage";
 import { resolveShortTermTokenBudget, type MemoryConfig } from "./memory-types";
 import { estimateTokens } from "./token-counter";
@@ -25,6 +26,7 @@ import { loadBlackMarketTheaterProjectionEntries } from "./black-market-storage"
 import { loadInterviewMagazineProjectionEntries } from "./interview-magazine-memory";
 import { loadCoCreateProjectionEntries } from "./cocreate-memory";
 import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
+import { createUserThoughtRunAttacher } from "./user-thought";
 import { renderUserNameMacro } from "./user-macro";
 import { loadChatOfflineProjectionEntries } from "./chat-offline-storage";
 import { loadCheckPhoneProjectionEntries } from "./checkphone-storage";
@@ -43,6 +45,7 @@ import {
     resolvePromptTimeAware,
     type PromptTimestampOptions,
 } from "./prompt-time";
+import { formatUserReactionNote, isUserReactionNotice } from "./chat-reactions";
 
 function formatPhotoDirectiveForPrompt(msg: ChatMessage): string {
     const description = msg.mediaData?.label?.trim() || "图片";
@@ -107,7 +110,7 @@ export type UnifiedRecentItem =
     };
 
 function isPromptHiddenChatMessage(
-    msg: Pick<ChatMessage, "mediaType" | "nativeToolResult" | "nativeToolCalls">,
+    msg: Pick<ChatMessage, "role" | "mediaType" | "nativeToolResult" | "nativeToolCalls">,
     options?: { includeNativeToolHistory?: boolean },
 ): boolean {
     // 文本协议的 tool_call / tool_result 是正常上下文。只有原生工具轮的
@@ -116,7 +119,9 @@ function isPromptHiddenChatMessage(
         || (msg.mediaType === "tool_result" && !!msg.nativeToolResult && !options?.includeNativeToolHistory)
         || msg.mediaType === "tool_notice"
         || isCalendarChangeNotice(msg)
-        || msg.mediaType === "memory_write_request";
+        || msg.mediaType === "memory_write_request"
+        // {{user}} 贴表情的灰字：被贴的那条后面已经带了「我给这条消息贴了表情」，不再重复
+        || isUserReactionNotice(msg);
 }
 
 function renderCharacterMacro(text: string, charName?: string | null): string {
@@ -192,13 +197,15 @@ export function loadNativeTimeline(
     // Process group sessions
     for (const gs of groupSessions) {
         const messages = loadChatMessages(gs.id);
+        // 双 user 群：{{user}} 的消息按身份写名字
+        const userNameOf = groupUserNameResolver(gs, userName);
         for (const msg of messages) {
             if (msg.isRetracted) continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (options?.afterTimestamp && msg.createdAt <= options.afterTimestamp) continue;
 
             let sender: string;
-            if (msg.role === "user") sender = userName;
+            if (msg.role === "user") sender = userNameOf(msg);
             else if (msg.role === "tool") sender = "工具";
             else if (isSystemInstructionMessage(msg)) sender = "系统指令";
             else if (msg.role === "system") continue; // skip system messages in group timeline
@@ -215,6 +222,8 @@ export function loadNativeTimeline(
             else if (msg.mediaType === "accept_payment_request") content = `[${msg.mediaData?.claimer || ""}接受了${msg.mediaData?.owner || ""}的代付]`;
             else if (msg.mediaType === "decline_payment_request") content = `[${msg.mediaData?.claimer || ""}拒绝了${msg.mediaData?.owner || ""}的代付]`;
             else if (msg.mediaType === "poke") content = `[${msg.mediaData?.pokeSender || ""}拍了拍${msg.mediaData?.pokeTarget || ""}]`;
+            else if (msg.mediaType === "avatar_change") content = `[${msg.mediaData?.avatarBy || msg.senderName || ""}更换了头像]`;
+            else if (msg.mediaType === "reaction") content = msg.mediaData?.reactionEmoji ? `[回应:${msg.mediaData.reactionEmoji}:${msg.mediaData.reactionPreview || ""}]` : "";
             else if (msg.mediaType === "group_admin_notice" && msg.mediaData?.adminAction) {
                 content = buildGroupAdminBracketText(
                     msg.mediaData.adminAction,
@@ -267,6 +276,7 @@ export function loadNativeTimeline(
             }
 
             if (!content.trim()) continue;
+            if (msg.role === "assistant" && msg.userReaction) content += `（${formatUserReactionNote(userName, msg.userReaction).replace("上面", "")}）`;
 
             entries.push({
                 id: msg.id,
@@ -282,6 +292,10 @@ export function loadNativeTimeline(
 
     if (session) {
         const messages = loadChatMessages(session.id);
+        // 思维链按「一串」合在一起：串只在真的会进提示词的消息里算（撤回的、隐藏的、更早的不算）
+        const attachUserThought = createUserThoughtRunAttacher(messages.filter(msg => !msg.isRetracted
+            && !isPromptHiddenChatMessage(msg)
+            && !(options?.afterTimestamp && msg.createdAt <= options.afterTimestamp)));
         for (const msg of messages) {
             if (msg.isRetracted) continue;
             if (isPromptHiddenChatMessage(msg)) continue;
@@ -339,6 +353,8 @@ export function loadNativeTimeline(
             else if (msg.mediaType === "accept_payment_request") content = "[接受代付]";
             else if (msg.mediaType === "decline_payment_request") content = "[拒绝代付]";
             else if (msg.mediaType === "poke") content = `[我拍了拍${msg.mediaData?.pokeTarget || ""}]`;
+            else if (msg.mediaType === "avatar_change") content = "[换头像]";
+            else if (msg.mediaType === "reaction") content = msg.mediaData?.reactionEmoji ? `[回应:${msg.mediaData.reactionEmoji}:${msg.mediaData.reactionPreview || ""}]` : "";
             // Represent rich media as text when content is empty
             else if (!content && msg.mediaType) {
                 if (msg.mediaType === "sticker") content = `[表情包:${msg.mediaData?.label || "贴纸"}]`;
@@ -386,7 +402,9 @@ export function loadNativeTimeline(
                 }
             }
 
+            content = attachUserThought(msg, content);
             if (!content.trim()) continue;
+            if (msg.role === "assistant" && msg.userReaction) content += `（${formatUserReactionNote(userName, msg.userReaction).replace("上面", "")}）`;
 
             entries.push({
                 id: msg.id,

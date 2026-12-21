@@ -3,7 +3,9 @@
 // 官方出厂件（基底/杯型）不落酒柜：按 id 从出厂工厂直读（人人可用、永远最新），
 // 在酒材页作为官方条目展示，吧台槽位选择时与酒柜材料并排可选。
 
-import { kvGet, kvSet, registerKvMigration } from "../kv-db";
+import { kvGet, kvRemove, kvSet, registerKvMigration } from "../kv-db";
+import { loadWorldBooks } from "../settings-storage";
+import { hasMixWorldbookLink, withLiveWorldbook } from "./library-import";
 import type {
     MixConnector,
     MixMaterial,
@@ -165,7 +167,11 @@ export function loadMixCabinet(): MixMaterial[] {
     // 迁移：老版本把出厂件种进了酒柜——现在出厂件工厂直读、酒材页展示，从柜里剔掉
     const next = list.filter((m) => !isMixBuiltinId(m.id));
     if (next.length !== list.length) writeJson(CABINET_KEY, next);
-    return next;
+    // 跟着世界书更新的材料：读的时候按世界书里那几条现拼（对局、编辑、导出都从这里拿）。
+    // 下次任何一件材料落库时，现拼的这份也就成了存着的那份——世界书删了还有它兜底
+    if (!next.some(hasMixWorldbookLink)) return next;
+    const books = loadWorldBooks();
+    return next.map((m) => withLiveWorldbook(m, books));
 }
 
 export function listMixMaterials(kind: MixMaterialKind): MixMaterial[] {
@@ -188,12 +194,23 @@ export function saveMixMaterial(material: MixMaterial): void {
     const list = loadMixCabinet();
     const idx = list.findIndex((m) => m.id === material.id);
     const stamped = { ...material, updatedAt: Date.now() };
-    // 只有角色卡收封面：其余种类的列表海报由渲染缩样自动生成，
+    // 只有角色卡收封面、面具收头像：其余种类的列表海报由渲染缩样自动生成，
     // 老材料/导入文件残留的 cover 在落库这道总闸口洗掉，不再跟着材料到处走
-    if (stamped.kind !== "character") delete (stamped as { cover?: string }).cover;
+    if (stamped.kind !== "character" && stamped.kind !== "persona") delete (stamped as { cover?: string }).cover;
     if (idx >= 0) list[idx] = stamped;
     else list.push(stamped);
     writeJson(CABINET_KEY, list);
+}
+
+/**
+ * 别人的作品再次导入/入柜、要覆盖柜里同一件时用：玩家自己配过的封面留着，
+ * 新来的这份没带封面也沿用柜里那张——内容跟作者走，封面是玩家自己的。
+ */
+export function withKeptMixCover<T extends MixMaterial>(material: T): T {
+    const existing = getMixMaterial(material.id);
+    if (!existing?.cover) return material;
+    if (existing.localCover) return { ...material, cover: existing.cover, localCover: true };
+    return material.cover ? material : { ...material, cover: existing.cover };
 }
 
 /**
@@ -330,9 +347,45 @@ export function saveMixSession(session: MixSession): void {
     writeJson(SESSIONS_KEY, list);
 }
 
+/**
+ * 只改对局的几个外围字段（备注、单独 API）：不动 updatedAt，
+ * 不然改个备注这一局就跳到列表最上面去了。
+ */
+export function patchMixSessionMeta(id: string, patch: Partial<Pick<MixSession, "note" | "apiConfigId">>): void {
+    const list = readJson<MixSession[]>(SESSIONS_KEY, []);
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx < 0) return;
+    const next: MixSession = { ...list[idx], ...patch };
+    // 清空就把字段去掉，存档里不留空串
+    if (!next.note?.trim()) delete next.note;
+    if (!next.apiConfigId) delete next.apiConfigId;
+    list[idx] = next;
+    writeJson(SESSIONS_KEY, list);
+}
+
 export function deleteMixSession(id: string): void {
     const list = readJson<MixSession[]>(SESSIONS_KEY, []);
     writeJson(SESSIONS_KEY, list.filter((s) => s.id !== id));
+    kvRemove(MIX_SESSION_BG_PREFIX + id);
+    kvRemove(MIX_SESSION_MEMORY_PREFIX + id);
+}
+
+/** 这一局的长期记忆和单独的记忆设置，见 memory.ts */
+export const MIX_SESSION_MEMORY_PREFIX = "mixology_session_memory_";
+
+/**
+ * 这一局自己上传的背景图（dataURL）。单独一个键存、不放进对局列表：
+ * 对局列表每轮都整表重写，带着图太沉。没有就用角色卡封面
+ */
+export const MIX_SESSION_BG_PREFIX = "mixology_session_bg_";
+
+export function loadMixSessionBg(id: string): string {
+    return kvGet(MIX_SESSION_BG_PREFIX + id) ?? "";
+}
+
+export function saveMixSessionBg(id: string, dataUrl: string | null): void {
+    if (dataUrl) kvSet(MIX_SESSION_BG_PREFIX + id, dataUrl);
+    else kvRemove(MIX_SESSION_BG_PREFIX + id);
 }
 
 /**

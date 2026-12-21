@@ -27,6 +27,10 @@ import {
     type CalendarRecurrenceFrequency,
     type CalendarRecurrenceSeries,
     type CalendarTodo,
+    withoutReminderTraces,
+    calendarItemFlags,
+    keepCalendarTodoProgress,
+    resetCalendarTodo,
 } from "./calendar-extras";
 
 const USER = { ownerType: "user", ownerId: "self" } as const;
@@ -175,7 +179,8 @@ type ItemFields = {
     colorKey?: CalendarColorKey;
 };
 
-type DetailsDraft = { note: string; allDay: boolean; todos: CalendarTodo[] };
+/** flagged / hiddenFromChar 没给（undefined）时每一次各留各的，给了就按给的来 */
+type DetailsDraft = { note: string; allDay: boolean; todos: CalendarTodo[]; flagged?: boolean; hiddenFromChar?: boolean };
 
 function buildItem(id: string, date: string, fields: ItemFields, now: string): CalendarScheduleItem {
     return {
@@ -194,18 +199,19 @@ function buildItem(id: string, date: string, fields: ItemFields, now: string): C
     };
 }
 
-/** 附加信息拷一份挂到某一次上。resetTodos：新铺出来的每一次，待办重新编号、都是没勾的 */
-function cloneDetails(details: DetailsDraft, seriesId: string, resetTodos: boolean, now: string): CalendarEventDetails {
+/** 附加信息拷一份挂到某一次上。resetTodos：新铺出来的每一次，待办重新编号、都是没勾的。
+ *  previous：这一次原来的附加信息（标记、不让 TA 看到没给时沿用它的） */
+function cloneDetails(details: DetailsDraft, seriesId: string, resetTodos: boolean, now: string, previous?: CalendarEventDetails): CalendarEventDetails {
     return {
         note: String(details.note || "").replace(/\r/g, "").trim().slice(0, 5000),
         allDay: details.allDay === true,
-        todos: normalizeCalendarTodos(details.todos).map((todo) => ({
-            ...todo,
-            id: resetTodos ? makeId("todo") : todo.id,
-            done: resetTodos ? false : todo.done,
-        })),
+        todos: normalizeCalendarTodos(details.todos).map((todo) => (resetTodos ? { ...resetCalendarTodo(todo), id: makeId("todo") } : todo)),
         seriesId,
         updatedAt: now,
+        ...calendarItemFlags({
+            flagged: details.flagged ?? previous?.flagged,
+            hiddenFromChar: details.hiddenFromChar ?? previous?.hiddenFromChar,
+        }),
     };
 }
 
@@ -298,6 +304,8 @@ export function updateEntireSeries(input: {
     details: DetailsDraft;
     /** 编辑框里的「重复结束日期」 */
     untilDate: string;
+    /** 角色改整个系列时：单独设成「不让 TA 看到」的那几次原样不动（不改、也不因为缩短而删） */
+    skipHiddenFromChar?: boolean;
 }): SeriesResult {
     const extras = loadCalendarExtras();
     const series = extras.series[input.seriesId];
@@ -336,6 +344,10 @@ export function updateEntireSeries(input: {
         plan.items = plan.items.flatMap((item) => {
             const previous = extras.eventDetails[item.id];
             if (previous?.seriesId !== input.seriesId) return [item];
+            if (input.skipHiddenFromChar && previous.hiddenFromChar === true) {
+                existingDates.add(item.date);
+                return [item];
+            }
             plan.updatedAt = now;
             if (!allowedDates.has(item.date)) {
                 delete eventDetails[item.id];
@@ -346,13 +358,12 @@ export function updateEntireSeries(input: {
             const edited = normalizeCalendarTodos(input.details.todos);
             const before = normalizeCalendarTodos(previous.todos);
             eventDetails[item.id] = {
-                ...cloneDetails(input.details, input.seriesId, false, now),
+                ...cloneDetails(input.details, input.seriesId, false, now, previous),
                 // 按位置对上原来那一次的待办：保留它自己的 id 和勾选状态；
                 // 只有正在编辑的这一次用编辑框里的勾选状态
                 todos: edited.map((todo, index) => ({
-                    ...todo,
+                    ...(item.id === input.currentItemId ? todo : keepCalendarTodoProgress(todo, before[index])),
                     id: before[index]?.id || makeId("todo"),
-                    done: item.id === input.currentItemId ? todo.done : before[index]?.done === true,
                     createdAt: before[index]?.createdAt || todo.createdAt || now,
                 })),
             };
@@ -374,7 +385,7 @@ export function updateEntireSeries(input: {
         .sort();
     placeItems(plans, extensionDates.map((date) => {
         const id = makeId("calendar_item");
-        eventDetails[id] = cloneDetails(input.details, input.seriesId, true, now);
+        eventDetails[id] = cloneDetails(input.details, input.seriesId, true, now, extras.eventDetails[input.currentItemId]);
         return buildItem(id, date, fields, now);
     }), now);
 
@@ -384,6 +395,55 @@ export function updateEntireSeries(input: {
     reportEventTodosChanged(input.currentItemId, extras.eventDetails[input.currentItemId]?.todos, eventDetails[input.currentItemId]?.todos);
     const count = keptIds.size + extensionDates.length;
     return { ok: true, count, message: `已修改整个重复日程，共 ${count} 次` };
+}
+
+/** 编辑系列里的一次后点删除、选「这一次及以后」或「整个重复日程」。
+ *  fromDate 为空：系列的每一次、附加信息、提醒记录和规则全删；
+ *  有值：这一天及以后的删掉，之前的保留，规则改成到前一天为止（「永远」也停了，不再往后补）。 */
+export function deleteSeriesOccurrences(seriesId: string, fromDate = ""): SeriesResult {
+    const extras = loadCalendarExtras();
+    const plans = loadOwnerCalendarPlansRaw(USER.ownerType, USER.ownerId);
+    const now = new Date().toISOString();
+    const removedIds = new Set<string>();
+    let keptAny = false;
+
+    for (const plan of plans) {
+        plan.items = plan.items.filter((item) => {
+            if (extras.eventDetails[item.id]?.seriesId !== seriesId) return true;
+            if (fromDate && item.date < fromDate) {
+                keptAny = true;
+                return true;
+            }
+            removedIds.add(item.id);
+            plan.updatedAt = now;
+            return false;
+        });
+    }
+    if (removedIds.size === 0) return { ok: false, error: "没有找到这个重复日程的实例" };
+
+    const eventDetails = { ...extras.eventDetails };
+    for (const id of removedIds) delete eventDetails[id];
+    const seriesStore = { ...extras.series };
+    const series = seriesStore[seriesId];
+    if (!keptAny) {
+        delete seriesStore[seriesId];
+    } else if (series) {
+        // 到前一天为止，不用「剩下的最后一次」：之后改整个系列延长结束日期时，
+        // 中间单独删掉的那几次不会被补回来
+        const untilDate = addDaysIso(fromDate, -1);
+        seriesStore[seriesId] = { ...series, forever: false, untilDate, materializedUntil: untilDate, updatedAt: now };
+    }
+    commit(plans, {
+        ...extras,
+        eventDetails,
+        series: seriesStore,
+        ...withoutReminderTraces(extras, removedIds, new Set()),
+    });
+    return {
+        ok: true,
+        count: removedIds.size,
+        message: fromDate && keptAny ? `已删除这一次及以后的 ${removedIds.size} 次` : `已删除整个重复日程，共 ${removedIds.size} 次`,
+    };
 }
 
 /** 「永远」的系列往后补到今天 + 两年。系列里一次都不剩了就把规则也删掉，不凭空复活。
@@ -418,9 +478,12 @@ export function ensureForeverSeries(): boolean {
         const dates = recurrenceDates(series.startDate || template.date, through, series.frequency, ruleOf(series))
             .filter((date) => date > lastDate && !existing.has(date));
         const templateDetails = eventDetails[template.id] ?? { note: "", allDay: false, todos: [] };
+        // 标记、不让 TA 看到跟最近那一次走：第一次单独改过的话不该带到以后每一次上
+        const latestDetails = eventDetails[related[related.length - 1].id];
+        const templateDraft = { ...templateDetails, flagged: latestDetails?.flagged === true, hiddenFromChar: latestDetails?.hiddenFromChar === true };
         for (const date of dates) {
             const id = makeId("calendar_item");
-            eventDetails[id] = cloneDetails(templateDetails, series.id, true, now);
+            eventDetails[id] = cloneDetails(templateDraft, series.id, true, now);
             added.push(buildItem(id, date, { ...template, emoji: template.emoji ?? "" }, now));
         }
         seriesStore[series.id] = { ...series, materializedUntil: through };

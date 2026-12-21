@@ -4,15 +4,16 @@
 //
 // 两层弹层：外层是这一格的清单（排序 / 移除 / 再加一件），
 // 点某一件的「什么时候出现」进内层条件编辑。
-// 条件只有五种一句话说得清的形式，不做嵌套、不做表达式——
+// 条件只有六种一句话说得清的形式，不做嵌套、不做表达式——
 // 真要写逻辑那是另一回事，不该在这里开口子。
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Info, Pencil, Plus, Trash2, X } from "lucide-react";
 import { describeMixCondition } from "@/lib/mixology/state";
 import { isMixBuiltinId } from "@/lib/mixology/storage";
 import {
     MIX_KIND_LABELS,
+    MIX_KIND_SECTION_LABELS,
     MIX_SLOT_STACK,
     type MixCompareOp,
     type MixCondition,
@@ -31,13 +32,13 @@ const COMPARE_OPS: { value: MixCompareOp; label: string }[] = [
     { value: "!=", label: "不等于" },
 ];
 
-type ConditionForm = "always" | "turn" | "var" | "keyword" | "chance";
+type ConditionForm = "always" | "turn" | "var" | "keyword" | "chance" | "shortcut";
 
 function formOf(when: MixCondition | undefined): ConditionForm {
     return when?.type ?? "always";
 }
 
-/** 条件编辑：五选一，每种就一行填空 */
+/** 条件编辑：六选一，每种就一行填空 */
 function ConditionSheet({
     kind,
     materialName,
@@ -61,6 +62,7 @@ function ConditionSheet({
     const [words, setWords] = useState(() => (when?.type === "keyword" ? when.words.join("、") : ""));
     const [within, setWithin] = useState(() => (when?.type === "keyword" ? String(when.within ?? 1) : "1"));
     const [percent, setPercent] = useState(() => (when?.type === "chance" ? String(when.percent) : "30"));
+    const [shortcutLabel, setShortcutLabel] = useState(() => (when?.type === "shortcut" ? when.label : ""));
 
     const commit = () => {
         if (form === "always") { onSave(undefined); return; }
@@ -82,11 +84,19 @@ function ConditionSheet({
             onSave({ type: "keyword", words: list, within: scope > 1 ? scope : undefined });
             return;
         }
+        if (form === "shortcut") {
+            const label = shortcutLabel.trim().slice(0, 20);
+            if (!label) return;
+            onSave({ type: "shortcut", label });
+            return;
+        }
         const p = Math.max(0, Math.min(100, Math.floor(Number(percent) || 0)));
         onSave({ type: "chance", percent: p });
     };
 
-    const canSave = form !== "var" || Boolean(varName.trim() && varValue.trim());
+    const canSave = form === "var" ? Boolean(varName.trim() && varValue.trim())
+        : form === "shortcut" ? Boolean(shortcutLabel.trim())
+        : true;
 
     return (
         <div className="mix-sheet-mask" onClick={onClose}>
@@ -194,6 +204,23 @@ function ConditionSheet({
                         </span>
                     </label>
 
+                    {/* 快捷指令：对局里出一颗按钮，点一下气泡只显示这几个字，这件材料只跟着那一轮进场 */}
+                    <label className="mix-cond-opt" data-on={form === "shortcut" ? "true" : undefined}>
+                        <input type="radio" checked={form === "shortcut"} onChange={() => setForm("shortcut")} />
+                        <span>
+                            点快捷指令
+                            <input
+                                className="mix-cond-text"
+                                value={shortcutLabel}
+                                maxLength={20}
+                                placeholder="看看微博"
+                                onFocus={() => setForm("shortcut")}
+                                onChange={(e) => setShortcutLabel(e.target.value)}
+                            />
+                            的时候
+                        </span>
+                    </label>
+
                     <div className="mix-form-footer">
                         <button type="button" className="mix-ghost-btn" onClick={onClose}>取消</button>
                         <button type="button" className="mix-brew-btn" onClick={commit} disabled={!canSave}>确定</button>
@@ -230,6 +257,8 @@ export function MixSlotEditor({
     onClose: () => void;
 }) {
     const [editingIndex, setEditingIndex] = useState<number | null>(null);
+    /** 标题旁的 ⓘ：这一格怎么生效、怎么排序的说明，默认收着 */
+    const [noteOpen, setNoteOpen] = useState(false);
     const stackMode = MIX_SLOT_STACK[kind];
 
     // ── 长按拖动排序 ──────────────────────────────────
@@ -373,14 +402,31 @@ export function MixSlotEditor({
             <div className="mix-sheet-mask" onClick={onClose}>
                 <div className="mix-sheet" onClick={(e) => e.stopPropagation()}>
                     <div className="mix-sheet-head">
-                        <div className="mix-sheet-title">这一格的{MIX_KIND_LABELS[kind]}</div>
+                        {/* 标题跟酒柜的分栏一致：大字是种类，括号里是它管什么（浅一档） */}
+                        <div className="mix-sheet-title mix-sheet-title-row">
+                            <span>
+                                {MIX_KIND_LABELS[kind]}
+                                <span className="mix-sheet-title-sub">（{MIX_KIND_SECTION_LABELS[kind]}）</span>
+                            </span>
+                            <button
+                                type="button"
+                                className="mix-title-info"
+                                data-on={noteOpen ? "true" : undefined}
+                                aria-expanded={noteOpen}
+                                aria-label="这一格的说明"
+                                onClick={() => setNoteOpen((v) => !v)}
+                            >
+                                <Info size={15} />
+                            </button>
+                        </div>
                         {onCreate ? (
                             <button type="button" className="mix-icon-btn" onClick={onCreate} aria-label={`自建一件${MIX_KIND_LABELS[kind]}`} title={`自建一件${MIX_KIND_LABELS[kind]}`}><Plus size={18} /></button>
                         ) : null}
                         <button type="button" className="mix-icon-btn" onClick={onClose} aria-label="关闭"><X size={18} /></button>
                     </div>
                     <div className="mix-sheet-body">
-                        <div className="mix-struct-note">
+                        {noteOpen ? (
+                        <div className="mix-struct-note mix-recipe-note">
                             {kind === "ticket" || kind === "encore"
                                 ? "这一格里条件满足的会全部上场，每件各自成块——一轮可以同时带多个状态栏/小剧场，按下面的顺序排列。"
                                 : stackMode === "concat"
@@ -388,6 +434,7 @@ export function MixSlotEditor({
                                     : "这一格从上往下找，用第一件条件满足的；其余的这一轮不出场。"}
                             {entries.length > 1 ? "长按一条可以拖动排序。" : ""}
                         </div>
+                        ) : null}
 
                         <div className="mix-stack-list" ref={listRef} data-dragging={drag ? "true" : undefined}>
                             {entries.map((entry, index) => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { Component, useState, useEffect, useCallback, type CSSProperties, type ReactNode } from "react";
-import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, SlidersHorizontal, ArrowUpDown, type LucideIcon } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { MemoryTimeline } from "./memory-timeline";
 import { Toggle } from "@/components/ui/form";
@@ -33,6 +33,7 @@ import { runCoreMemoryPipeline } from "@/lib/core-memory-builder";
 import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "@/lib/settings-storage";
 import { generateEmbedding, resolveEmbeddingModel } from "@/lib/memory-embedding";
 import { BINDING_ACCENTS } from "@/lib/ui-accent-colors";
+import { kvGet, kvSet } from "@/lib/kv-db";
 
 type MemoryView = "list" | "detail" | "settings";
 type MemoryTab = "short" | "shared" | "core" | "long";
@@ -43,11 +44,6 @@ const MEMORY_TOKEN_BUDGET_MIN: Record<MemoryBudgetKey, number> = {
     shortTermTokenBudget: 1000,
     coreMemoryTokenBudget: 100,
     longTermTokenBudget: 200,
-};
-const MEMORY_TOKEN_BUDGET_STEP: Record<MemoryBudgetKey, number> = {
-    shortTermTokenBudget: 5000,
-    coreMemoryTokenBudget: 1000,
-    longTermTokenBudget: 1000,
 };
 const MANUAL_MEMORY_CONTENT_LIMIT = 3000;
 // 详情页时间线最多解析渲染的条数：全量历史可能有几万条，
@@ -64,6 +60,28 @@ class MemoryDetailBoundary extends Component<{ children?: ReactNode }, { failed:
         }
         return this.props.children;
     }
+}
+
+/** 长期 / 核心记忆的排序：最早在前是原来的样子；选了哪个记下来，两页共用一个 */
+type MemorySortMode = "oldest" | "newest" | "updated";
+const MEMORY_SORT_KEY = "memory-bank-sort-v1";
+const MEMORY_SORT_OPTIONS: Array<{ value: MemorySortMode; label: string }> = [
+    { value: "oldest", label: "最早在前" },
+    { value: "newest", label: "最新在前" },
+    { value: "updated", label: "最近修改在前" },
+];
+
+function loadMemorySortMode(): MemorySortMode {
+    if (typeof window === "undefined") return "oldest";
+    const saved = kvGet(MEMORY_SORT_KEY);
+    return saved === "newest" || saved === "updated" ? saved : "oldest";
+}
+
+function sortMemoryEntries(entries: MemoryEntry[], mode: MemorySortMode): MemoryEntry[] {
+    const sorted = [...entries];
+    if (mode === "oldest") return sorted.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (mode === "newest") return sorted.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return sorted.sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
 }
 
 type SummarizeRange = "auto" | "all" | number;
@@ -169,14 +187,99 @@ function MemorySettingsSliderItem({
     );
 }
 
-/** 分应用截断量的一行：没单独配过时显示「默认 N」，拖一下滑块就变成单独配。 */
+/** 截断量的数字框：打字时不动，失焦或回车才收进范围、保存；清空 = onCommit(null)。 */
+function MemoryBudgetInput({
+    value,
+    min,
+    max,
+    placeholder,
+    label,
+    onCommit,
+}: {
+    value?: number;
+    min: number;
+    max: number;
+    placeholder?: string;
+    label: string;
+    onCommit: (value: number | null) => void;
+}) {
+    const shown = typeof value === "number" ? String(value) : "";
+    const [draft, setDraft] = useState(shown);
+    const [editing, setEditing] = useState(false);
+    useEffect(() => {
+        if (!editing) setDraft(shown);
+    }, [shown, editing]);
+    const commit = () => {
+        setEditing(false);
+        const digits = draft.replace(/[^\d]/g, "");
+        if (!digits) {
+            setDraft(shown);
+            onCommit(null);
+            return;
+        }
+        const next = Math.min(max, Math.max(min, parseInt(digits, 10)));
+        setDraft(String(next));
+        onCommit(next);
+    };
+    return (
+        <input
+            className="ui-input memory-budget-input"
+            type="text"
+            inputMode="numeric"
+            value={draft}
+            placeholder={placeholder}
+            onFocus={() => setEditing(true)}
+            onChange={e => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+            aria-label={label}
+        />
+    );
+}
+
+/** 截断量一项：右边一个数字框，下面写能填的范围 */
+function MemorySettingsNumberItem({
+    icon,
+    color,
+    label,
+    desc,
+    value,
+    min,
+    max,
+    onChange,
+}: {
+    icon: LucideIcon;
+    color: string;
+    label: string;
+    desc: string;
+    value: number;
+    min: number;
+    max: number;
+    onChange: (value: number) => void;
+}) {
+    return (
+        <div className="menu-item memory-number-item">
+            <MemorySettingsIcon icon={icon} color={color} />
+            <div className="menu-label-group">
+                <span className="menu-label">{label}</span>
+                <span className="menu-desc">{desc}</span>
+            </div>
+            <div className="memory-budget-field">
+                {/* 清空了就当没改 */}
+                <MemoryBudgetInput value={value} min={min} max={max} label={label} onCommit={next => { if (next !== null) onChange(next); }} />
+                <span className="menu-desc memory-budget-range">{min}–{max}</span>
+            </div>
+        </div>
+    );
+}
+
+/** 分应用截断量的一行：没单独配过时框里是灰的「默认 N」，填了数字就变成单独配，清空回到跟随默认。 */
 function MemoryAppBudgetRow({
     label,
     override,
     fallback,
     min,
     max,
-    step,
     onChange,
     onReset,
 }: {
@@ -185,7 +288,6 @@ function MemoryAppBudgetRow({
     fallback: number;
     min: number;
     max: number;
-    step: number;
     onChange: (value: number) => void;
     onReset: () => void;
 }) {
@@ -197,18 +299,15 @@ function MemoryAppBudgetRow({
                 {isCustom ? (
                     <button type="button" className="memory-app-budget-reset" onClick={onReset}>跟随默认</button>
                 ) : null}
-                <span className="memory-app-budget-value">{isCustom ? override : `默认 ${fallback}`}</span>
+                <MemoryBudgetInput
+                    value={override}
+                    min={min}
+                    max={max}
+                    placeholder={`默认 ${fallback}`}
+                    label={`${label}短期记忆截断量`}
+                    onCommit={next => (next === null ? onReset() : onChange(next))}
+                />
             </div>
-            <input
-                type="range"
-                min={min}
-                max={max}
-                step={step}
-                value={isCustom ? override : fallback}
-                onChange={e => onChange(Number(e.target.value))}
-                className="ui-slider memory-app-budget-slider"
-                aria-label={`${label}短期记忆截断量`}
-            />
         </div>
     );
 }
@@ -259,6 +358,8 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
     const [confirmClearAll, setConfirmClearAll] = useState(false);
     const [pickedCharId, setPickedCharId] = useState<string | null>(null);
     const [entryMenuId, setEntryMenuId] = useState<string | null>(null);
+    const [sortMode, setSortMode] = useState<MemorySortMode>(loadMemorySortMode);
+    const [sortMenuOpen, setSortMenuOpen] = useState(false);
     const [memoryEditor, setMemoryEditor] = useState<MemoryEditorState | null>(null);
     const [savingMemory, setSavingMemory] = useState(false);
     const [summarizeRangeOpen, setSummarizeRangeOpen] = useState(false);
@@ -660,7 +761,47 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                             <Trash2 size={15} strokeWidth={1.8} />
                             <span>清除{label}</span>
                         </button>
+                        {/* 排序：只放图标，点开小菜单。也带上 mem-entry-add-btn，美化给工具条按钮写的样式
+                            （比如把它们变成文字链接）直接套到这颗上；原生下由 mem-entry-sort-btn 改回白底圆钮 */}
+                        <div className="mem-entry-menu-wrap mem-sort-wrap">
+                            <button
+                                className="mem-entry-add-btn mem-entry-sort-btn"
+                                aria-label={`排序：${MEMORY_SORT_OPTIONS.find(option => option.value === sortMode)?.label}`}
+                                aria-haspopup="menu"
+                                aria-expanded={sortMenuOpen}
+                                onClick={() => setSortMenuOpen(open => !open)}
+                            >
+                                <ArrowUpDown size={16} strokeWidth={1.8} />
+                            </button>
+                            {sortMenuOpen && (
+                                <div className="mem-sort-menu" role="menu">
+                                    {MEMORY_SORT_OPTIONS.map(option => (
+                                        <button
+                                            key={option.value}
+                                            type="button"
+                                            role="menuitemradio"
+                                            aria-checked={option.value === sortMode}
+                                            onClick={() => {
+                                                setSortMode(option.value);
+                                                kvSet(MEMORY_SORT_KEY, option.value);
+                                                setSortMenuOpen(false);
+                                            }}
+                                        >
+                                            <span className="mem-sort-check">{option.value === sortMode ? <Check size={13} strokeWidth={2.2} /> : null}</span>
+                                            <span>{option.label}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
                     </div>
+                )}
+                {sortMenuOpen && (
+                    <button
+                        className="mem-entry-menu-backdrop"
+                        aria-label="收起排序"
+                        onClick={() => setSortMenuOpen(false)}
+                    />
                 )}
                 {entryMenuId && (
                     <button
@@ -678,7 +819,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         </button>
                     </div>
                 ) : (
-                    entries.map(entry => (
+                    sortMemoryEntries(entries, sortMode).map(entry => (
                         <div
                             key={entry.id}
                             className={`g-card memory-report-card${entryMenuId === entry.id ? " is-menu-open" : ""}`}
@@ -798,6 +939,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                             onClick={() => {
                                 setActiveTab(tab.key);
                                 setEntryMenuId(null);
+                                setSortMenuOpen(false);
                             }}
                         >
                             <tab.icon size={18} />
@@ -1084,7 +1226,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                 {/* Token budget sliders */}
                 <p className="menu-group-desc mx-2">控制截断量</p>
                 <div className="menu-group">
-                    <MemorySettingsSliderItem
+                    <MemorySettingsNumberItem
                         icon={Users}
                         color={BINDING_ACCENTS.voice}
                         label="短期记忆+最近上下文"
@@ -1092,7 +1234,6 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         value={config.shortTermTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.shortTermTokenBudget}
                         max={MEMORY_TOKEN_BUDGET_MAX}
-                        step={MEMORY_TOKEN_BUDGET_STEP.shortTermTokenBudget}
                         onChange={value => saveBudget("shortTermTokenBudget", value)}
                     />
                     <button type="button" className="menu-item" onClick={() => setAppBudgetOpen(true)}>
@@ -1106,7 +1247,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                             <ChevronRight size={16} />
                         </div>
                     </button>
-                    <MemorySettingsSliderItem
+                    <MemorySettingsNumberItem
                         icon={Archive}
                         color={BINDING_ACCENTS.memory}
                         label="长期记忆"
@@ -1114,10 +1255,9 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         value={config.longTermTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.longTermTokenBudget}
                         max={MEMORY_TOKEN_BUDGET_MAX}
-                        step={MEMORY_TOKEN_BUDGET_STEP.longTermTokenBudget}
                         onChange={value => saveBudget("longTermTokenBudget", value)}
                     />
-                    <MemorySettingsSliderItem
+                    <MemorySettingsNumberItem
                         icon={Brain}
                         color={BINDING_ACCENTS.embedding}
                         label="核心记忆"
@@ -1125,7 +1265,6 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         value={config.coreMemoryTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.coreMemoryTokenBudget}
                         max={MEMORY_TOKEN_BUDGET_MAX}
-                        step={MEMORY_TOKEN_BUDGET_STEP.coreMemoryTokenBudget}
                         onChange={value => saveBudget("coreMemoryTokenBudget", value)}
                     />
                 </div>
@@ -1139,7 +1278,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                                 <button className="modal-header-btn modal-header-btn-muted" onClick={() => setAppBudgetOpen(false)}><X size={18} /></button>
                             </div>
                             <div className="modal-body" data-ui="modal-body">
-                                <p className="memory-app-budget-hint">拖动某一行就变成单独配置，点「跟随默认」再交回上面那个总开关。</p>
+                                <p className="memory-app-budget-hint">某一行填了数字就变成单独配置（{MEMORY_TOKEN_BUDGET_MIN.shortTermTokenBudget}–{MEMORY_TOKEN_BUDGET_MAX}），清空或点「跟随默认」再交回上面那个总设置。</p>
                                 <div className="memory-app-budget-list" style={{ "--chip-accent": BINDING_ACCENTS.voice } as CSSProperties}>
                                     {SHORT_TERM_BUDGET_APP_KEYS.map(key => (
                                         <MemoryAppBudgetRow
@@ -1149,7 +1288,6 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                                             fallback={config.shortTermTokenBudget}
                                             min={MEMORY_TOKEN_BUDGET_MIN.shortTermTokenBudget}
                                             max={MEMORY_TOKEN_BUDGET_MAX}
-                                            step={MEMORY_TOKEN_BUDGET_STEP.shortTermTokenBudget}
                                             onChange={value => saveAppBudget(key, value)}
                                             onReset={() => saveAppBudget(key, null)}
                                         />

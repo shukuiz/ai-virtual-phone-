@@ -28,6 +28,7 @@ import { resolveUserIdentity } from "@/lib/settings-storage";
 import {
   formatIsoDate,
   getWeekStartIso,
+  normalizeTime,
   parseIsoDate,
   pickScheduleColorKey,
   sanitizeScheduleEmoji,
@@ -53,21 +54,26 @@ import {
   activeCalendarMemos,
   normalizeCalendarTodos,
   reportEventTodosChanged,
+  changeEventTodo,
+  changeMemoTodo,
   setEventTodoDone,
   setMemoTodoDone,
   updateCalendarExtras,
+  calendarItemFlags,
   type CalendarEventDetails,
 } from "@/lib/calendar-extras";
 import { CalendarScheduleBanners, buildBannerGroups, memoColor } from "./calendar/schedule-banners";
 import {
   clampInt,
   createRecurringSeries,
+  deleteSeriesOccurrences,
   ensureForeverSeries,
   pruneEmptySeries,
   updateEntireSeries,
 } from "@/lib/calendar-recurrence";
 import {
   CalendarConfirmSheet,
+  CalendarSeriesDeleteChoice,
   CalendarSeriesSaveChoice,
   CalendarToolModal,
   type CalendarConfirmRequest,
@@ -234,13 +240,27 @@ export function PhoneCalendarApp({
   const bannerGroups = useMemo(
     () => buildBannerGroups(
       selectedDate,
-      // 日程和备忘录横幅只在自己的日历上出；看角色日历时只剩节假日
-      selectedOwner?.ownerType === "user" ? (itemsByDate.get(selectedDate) ?? []) : [],
+      // 日程和备忘录横幅只在自己的日历上出；看角色日历时只剩节假日。
+      // 给全部日程：标记了的待办截止在别的日子，要从别的日程里找
+      selectedOwner?.ownerType === "user" ? [...itemsByDate.values()].flat() : [],
       selectedOwner?.ownerType === "user" ? extras : { ...extras, memos: [], eventDetails: {} },
       config,
+      todayIso,
     ),
-    [config, extras, itemsByDate, selectedDate, selectedOwner],
+    [config, extras, itemsByDate, selectedDate, selectedOwner, todayIso],
   );
+
+  /** 时间轴事件块右上角的小标记：标记了一面红旗、不让 TA 看到一只闭眼（只有自己的日历有） */
+  const timelineMarks = useMemo(() => {
+    const map = new Map<string, { flagged: boolean; hidden: boolean }>();
+    if (selectedOwner?.ownerType !== "user") return map;
+    for (const [id, details] of Object.entries(extras.eventDetails)) {
+      if (details.flagged === true || details.hiddenFromChar === true) {
+        map.set(id, { flagged: details.flagged === true, hidden: details.hiddenFromChar === true });
+      }
+    }
+    return map;
+  }, [extras, selectedOwner]);
 
   /** 月历格子底下的备忘录截止小圆点：日期 → 每个待办一个颜色 */
   const memoDotsByDate = useMemo(() => {
@@ -370,6 +390,8 @@ export function PhoneCalendarApp({
       emoji: item.emoji || "",
       colorKey: item.colorKey,
       allDay: details?.allDay === true,
+      flagged: details?.flagged === true,
+      hiddenFromChar: details?.hiddenFromChar === true,
       note: details?.note || "",
       todos: details?.todos ? details.todos.map((todo) => ({ ...todo })) : [],
       ...(series ? {
@@ -386,7 +408,8 @@ export function PhoneCalendarApp({
   };
 
   /** 日程的附加信息跟着条目 id 走。多天日程每天一条，各存一份拷贝。 */
-  const writeEventDetails = (itemIds: string[], draft: CalendarEventDraft) => {
+  /** todosOnFirstOnly：跨天日程拆成的几段算同一件事，待办只挂在第一段，不然每段各一份要勾好几遍 */
+  const writeEventDetails = (itemIds: string[], draft: CalendarEventDraft, options: { todosOnFirstOnly?: boolean } = {}) => {
     const todos = normalizeCalendarTodos(draft.todos);
     const note = (draft.note || "").trim();
     const allDay = draft.allDay === true;
@@ -395,33 +418,48 @@ export function PhoneCalendarApp({
     const now = new Date().toISOString();
     // 编辑已有日程时在编辑框里勾掉的待办，也要报给角色的「完成待办后回应」
     const todosBefore = draft.id ? extras.eventDetails[draft.id]?.todos : undefined;
-    for (const id of itemIds) {
-      if (!note && !allDay && todos.length === 0 && !eventDetails[id]?.seriesId) {
-        // 三样都空就不留记录，免得附加信息表里堆满空壳；
+    itemIds.forEach((id, index) => {
+      const itemTodos = options.todosOnFirstOnly && index > 0 ? [] : todos;
+      if (!note && !allDay && itemTodos.length === 0 && !draft.flagged && !draft.hiddenFromChar && !eventDetails[id]?.seriesId) {
+        // 全都空着就不留记录，免得附加信息表里堆满空壳；
         // 重复系列里的条目例外，记录里的 seriesId 是它和系列的唯一联系
         delete eventDetails[id];
-        continue;
+        return;
       }
       const details: CalendarEventDetails = {
         note,
         allDay,
+        ...calendarItemFlags(draft),
         // 每天各自一份：勾完第一天的待办不该把第二天的也勾上。
         // 已经带着本条前缀的不再加，不然每编辑一次 id 就变一次，提醒去重全乱
-        todos: todos.map((todo) => ({ ...todo, id: todo.id.startsWith(`${id}_`) ? todo.id : `${id}_${todo.id}` })),
+        todos: itemTodos.map((todo) => ({ ...todo, id: todo.id.startsWith(`${id}_`) ? todo.id : `${id}_${todo.id}` })),
         seriesId: eventDetails[id]?.seriesId ?? null,
         updatedAt: now,
       };
       eventDetails[id] = details;
-    }
+    });
     updateCalendarExtras({ eventDetails });
     if (draft.id) reportEventTodosChanged(draft.id, todosBefore, eventDetails[draft.id]?.todos);
   };
 
   const [askSeriesScope, setAskSeriesScope] = useState(false);
 
+  /**
+   * 跨天：不重复、不是全天、结束日期在后面，而且结束时间不晚于开始时间（比如今天 15:00 到明天 08:00）。
+   * 结束时间晚于开始时间的多天照旧是「每天同一段时间」。
+   */
+  const isOvernightDraft = (draft: CalendarEventDraft): boolean => {
+    if ((draft.frequency ?? "none") !== "none" || draft.allDay === true || draft.seriesId) return false;
+    const endDate = draft.endDate || draft.date;
+    if (endDate <= draft.date) return false;
+    const start = normalizeTime(draft.startTime);
+    const end = normalizeTime(draft.endTime);
+    return Boolean(start && end && end <= start);
+  };
+
   const handleSaveDraft = () => {
     if (!selectedOwner || !editingItem) return;
-    const error = validateScheduleDraft(editingItem);
+    const error = validateScheduleDraft(editingItem, { allowOvernight: isOvernightDraft(editingItem) });
     if (error) {
       onNotice?.(error);
       return;
@@ -453,6 +491,8 @@ export function PhoneCalendarApp({
     note: draft.note || "",
     allDay: draft.allDay === true,
     todos: normalizeCalendarTodos(draft.todos),
+    flagged: draft.flagged === true,
+    hiddenFromChar: draft.hiddenFromChar === true,
   });
 
   const saveAsSeries = (draft: CalendarEventDraft) => {
@@ -523,9 +563,14 @@ export function PhoneCalendarApp({
         deleteCalendarScheduleItem(selectedOwner.ownerType, selectedOwner.ownerId, originalWeekStart, editingItem.id);
       }
     }
+    // 跨天：一件事拆成每天一段——第一天从开始到 23:59，中间整天，最后一天从 00:00 到结束；
+    // 结束正好是 00:00 的话最后一天那段是空的，不生成
+    const overnight = !singleDay && isOvernightDraft(editingItem);
+    const endTime = normalizeTime(editingItem.endTime) || editingItem.endTime;
+    const pieceCount = overnight && endTime === "00:00" ? dayCount - 1 : dayCount;
     // 多天：第一天沿用原 id（编辑场景），其余每天各生成一条独立日程
     const savedIds: string[] = [];
-    for (let offset = 0; offset < dayCount; offset++) {
+    for (let offset = 0; offset < pieceCount; offset++) {
       const day = parseIsoDate(startDate);
       day.setDate(day.getDate() + offset);
       const dayIso = formatIsoDate(day);
@@ -537,8 +582,8 @@ export function PhoneCalendarApp({
       upsertCalendarScheduleItem(selectedOwner.ownerType, selectedOwner.ownerId, getWeekStartIso(parseIsoDate(dayIso)), {
         id: itemId,
         date: dayIso,
-        startTime: editingItem.startTime,
-        endTime: editingItem.endTime,
+        startTime: overnight && offset > 0 ? "00:00" : editingItem.startTime,
+        endTime: overnight && offset < dayCount - 1 ? "23:59" : editingItem.endTime,
         location: editingItem.location,
         title: editingItem.title,
         emoji: sanitizeScheduleEmoji(editingItem.emoji),
@@ -546,10 +591,41 @@ export function PhoneCalendarApp({
         colorKey: editingItem.colorKey ?? pickScheduleColorKey(editingItem.startTime),
       });
     }
-    writeEventDetails(savedIds, editingItem);
+    writeEventDetails(savedIds, editingItem, { todosOnFirstOnly: overnight });
     setEditingItem(null);
     refreshPlans();
-    onNotice?.(dayCount > 1 ? `已创建 ${dayCount} 天的日程` : "日程已保存");
+    if (overnight) {
+      const end = parseIsoDate(endDate);
+      onNotice?.(`跨天日程已保存，到 ${end.getMonth() + 1}月${end.getDate()}日 ${endTime} 结束`);
+    } else {
+      onNotice?.(dayCount > 1 ? `已创建 ${dayCount} 天的日程` : "日程已保存");
+    }
+  };
+
+  const [askDeleteScope, setAskDeleteScope] = useState(false);
+
+  const handleDeleteRequest = () => {
+    if (!selectedOwner || !editingItem?.id) return;
+    // 重复系列里的一次：先问删这一次、这一次及以后，还是整个系列
+    if (selectedOwner.ownerType === "user" && editingItem.seriesId && loadCalendarExtras().series[editingItem.seriesId]) {
+      setAskDeleteScope(true);
+      return;
+    }
+    handleDeleteItem();
+  };
+
+  /** following：删这一次及以后；否则整个系列 */
+  const deleteSeries = (draft: CalendarEventDraft & { originalDate?: string }, following: boolean) => {
+    if (!draft.seriesId) return;
+    // 编辑框里改过日期也按原来那天算
+    const result = deleteSeriesOccurrences(draft.seriesId, following ? (draft.originalDate || draft.date) : "");
+    if (!result.ok) {
+      onNotice?.(result.error);
+      return;
+    }
+    setEditingItem(null);
+    refreshPlans();
+    onNotice?.(result.message);
   };
 
   const handleDeleteItem = () => {
@@ -712,6 +788,7 @@ export function PhoneCalendarApp({
             initialDate={selectedDate}
             todayIso={todayIso}
             itemsByDate={timelineItemsByDate}
+            itemMarks={timelineMarks}
             cycleMap={cycleMap}
             cyclePanel={cyclePanel}
             bannerPanel={(
@@ -720,6 +797,8 @@ export function PhoneCalendarApp({
                 onOpenItem={openEditItem}
                 onToggleEventTodo={setEventTodoDone}
                 onToggleMemoTodo={setMemoTodoDone}
+                onChangeEventTodo={changeEventTodo}
+                onChangeMemoTodo={changeMemoTodo}
               />
             )}
             weekStartDay={config.weekStartDay}
@@ -963,7 +1042,7 @@ export function PhoneCalendarApp({
           withUserExtras={selectedOwner?.ownerType === "user"}
           onChange={next => setEditingItem(prev => (prev ? { ...prev, ...next } : next))}
           onSave={handleSaveDraft}
-          onDelete={handleDeleteItem}
+          onDelete={handleDeleteRequest}
           onClose={() => setEditingItem(null)}
         />
       )}
@@ -973,6 +1052,15 @@ export function PhoneCalendarApp({
           onCurrent={() => saveSingle(editingItem, true)}
           onAll={() => saveWholeSeries(editingItem)}
           close={() => setAskSeriesScope(false)}
+        />
+      ) : null}
+
+      {askDeleteScope && editingItem ? (
+        <CalendarSeriesDeleteChoice
+          onCurrent={handleDeleteItem}
+          onFollowing={() => deleteSeries(editingItem, true)}
+          onAll={() => deleteSeries(editingItem, false)}
+          close={() => setAskDeleteScope(false)}
         />
       ) : null}
 

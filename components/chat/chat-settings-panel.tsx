@@ -38,16 +38,19 @@ import { triggerDeleteFriendReaction } from "@/lib/friend-request-engine";
 import { loadCharacters } from "@/lib/character-storage";
 import { isAgentComputerConfigured } from "@/lib/agent-computer";
 import { CharacterComputerPage } from "./character-computer-page";
-import { resolveUserIdentity, loadApiConfigs, loadBindingConfig, loadPresets, resolveBinding } from "@/lib/settings-storage";
+import { resolveUserIdentity, loadApiConfigs, loadBindingConfig, loadPresets, loadUserIdentities, resolveBinding } from "@/lib/settings-storage";
+import { getActiveGroupUserIdentity, getGroupUserIdentities, getGroupUserNickname } from "@/lib/group-user-identities";
 import { getStatusRegionConfig, saveStatusRegionConfig, presetSupportsStatusRegion, isCustomStatusRegionActive, STATUS_REGION_SCHEME_TARGET, STATUS_REGION_UPDATED_EVENT, type StatusRegionConfig } from "@/lib/chat-status-region";
 import { downloadFile } from "@/lib/download-utils";
 import { getSchemes, saveScheme, deleteScheme, type CSSScheme } from "@/lib/css-scheme-storage";
 import { CustomStatusFrame } from "@/components/chat/custom-status-frame";
 import { KeyboardAutoSendDebounceItem } from "@/components/chat/keyboard-auto-send-debounce-item";
-import { BookOpen, ChevronRight, Image as ImageIcon, Video, Mic, UserMinus, UserPlus, Users, Pin, MessageSquare, Search, AlertCircle, Code, Laptop, Trash2, Smile, Sparkles, X, Play, Upload, Download, Save, FolderOpen, type LucideIcon } from "lucide-react";
+import { BookOpen, ChevronRight, Image as ImageIcon, Video, Mic, User, UserMinus, UserPlus, Users, Pin, MessageSquare, Plus, Search, AlertCircle, Code, Laptop, Trash2, Smile, SmilePlus, Hash, Heart, Sparkles, X, Play, Upload, Download, Save, FolderOpen, type LucideIcon } from "lucide-react";
 import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
-import { ConfirmDialog } from "@/components/ui/modal";
+import { BottomSheet, ConfirmDialog } from "@/components/ui/modal";
+import { EmojiGlyph, EmojiPanel } from "./emoji-panel";
+import { DEFAULT_QUICK_REACTIONS, getCharReactions, getQuickReactions, stripEmojiVariation } from "@/lib/chat-reactions";
 import { CHAT_SESSION_CSS_EXAMPLE } from "@/lib/css-examples";
 import { Toggle, Input } from "@/components/ui/form";
 import { PageShell } from "@/components/ui/page-shell";
@@ -241,6 +244,7 @@ const SEARCH_VISUAL_MEDIA_TYPES = new Set<SearchResultMediaType>([
 
 const SEARCH_ACTION_MEDIA_TYPES = new Set<SearchResultMediaType>([
     "poke",
+    "reaction",
     "accept_red_packet",
     "decline_red_packet",
     "accept_transfer",
@@ -431,6 +435,16 @@ export function ChatSettingsPanel({
     const [offlineSummaryRetry, setOfflineSummaryRetry] = useState(session.offlineSummaryRetry !== false);
     const [collapseBilingualTranslation, setCollapseBilingualTranslation] = useState(session.collapseBilingualTranslation !== false);
     const [discardInvalidStickers, setDiscardInvalidStickers] = useState(session.discardInvalidStickers === true);
+    const [sysNoticeUseAlias, setSysNoticeUseAlias] = useState(session.sysNoticeUseAlias === true);
+    const [voiceTapToText, setVoiceTapToText] = useState(session.voiceTapToText === true);
+    // 快捷回应：双击角色消息时的三个表情（也是角色能贴的三个）；draft 非空 = 设置面板打开着
+    const [quickReactions, setQuickReactions] = useState(() => getQuickReactions(session));
+    const [quickReactionDraft, setQuickReactionDraft] = useState<string[] | null>(null);
+    const [quickReactionSlot, setQuickReactionSlot] = useState(0);
+    const [showReactionCount, setShowReactionCount] = useState(session.showReactionCount === true);
+    // TA 的回应表情：角色能贴的表情，不限数量；draft 非空 = 面板打开着
+    const [charReactions, setCharReactions] = useState(() => getCharReactions(session));
+    const [charReactionDraft, setCharReactionDraft] = useState<string[] | null>(null);
     // 流式生成：按会话区分（线上/线下），存 ChatSession 字段，默认关
     const [streamOnline, setStreamOnline] = useState(session.streamOnline === true);
     const [streamOffline, setStreamOffline] = useState(session.streamOffline === true);
@@ -461,6 +475,9 @@ export function ChatSettingsPanel({
     const [showConfirmDeleteSession, setShowConfirmDeleteSession] = useState(false);
     const [showConfirmDelete, setShowConfirmDelete] = useState(false);
     const [editingAlias, setEditingAlias] = useState(false);
+    // 我的网名：这个聊天里显示的我的名字，空着就用人设名
+    const [userNickname, setUserNickname] = useState(session.userNickname || "");
+    const [userNicknameDraft, setUserNicknameDraft] = useState<string | null>(null);
     const [editingBilingualPrompt, setEditingBilingualPrompt] = useState(false);
     const [editingCSS, setEditingCSS] = useState(false);
     const [showScreenEffects, setShowScreenEffects] = useState(false);
@@ -571,6 +588,21 @@ export function ChatSettingsPanel({
         ? (session.participantIds || []).map(id => characters.find(c => c.id === id)).filter(Boolean)
         : [];
     const userIdentity = resolveUserIdentity(undefined, session.isGroup ? "group_chat" : "chat");
+    // 聊天窗口里用的人设（按这个角色的绑定），网名没填时显示它的名字
+    const chatUserName = resolveUserIdentity(session.contactId, "chat")?.name || userIdentity?.name || "我";
+
+    // ── 我在群里的身份（双 user 群）──
+    // 没选过身份的老群：只有绑定的那一个；再加一个身份时它变成主身份
+    const [, setIdentityVersion] = useState(0);
+    const [identityNicknameEdit, setIdentityNicknameEdit] = useState<{ id: string; name: string; draft: string } | null>(null);
+    const [showAddIdentity, setShowAddIdentity] = useState(false);
+    const allUserIdentities = loadUserIdentities();
+    const groupIdentities = getGroupUserIdentities(session, allUserIdentities);
+    const myGroupIdentities = groupIdentities.length > 0 ? groupIdentities : (userIdentity ? [userIdentity] : []);
+    const activeGroupIdentity = getActiveGroupUserIdentity(session, allUserIdentities);
+    const showIdentityGroup = session.isGroup && !session.isSpectator && myGroupIdentities.length > 0;
+    const identityNickname = (id: string) => (groupIdentities.length > 0 ? getGroupUserNickname(session, id) : userNickname.trim());
+    const addIdentityCandidates = allUserIdentities.filter(identity => !myGroupIdentities.some(item => item.id === identity.id));
 
     // ── Group member management ──
     const [, setRosterVersion] = useState(0); // bump to re-render after admin actions
@@ -579,19 +611,26 @@ export function ChatSettingsPanel({
     const [showInvitePicker, setShowInvitePicker] = useState(false);
     const [allowAdminOnUser, setAllowAdminOnUser] = useState(session.allowAdminActionsOnUser === true);
     if (session.isGroup) pruneExpiredGroupMutes(session);
-    const userName = userIdentity?.name || "用户";
+    // 管理操作的通知用现在发言的身份署名
+    const userName = activeGroupIdentity?.name || userIdentity?.name || "用户";
     const ownerKey = session.isGroup ? getGroupOwnerKey(session) : "";
     const roleLabel = (key: string): string => {
         const role = getGroupRole(session, key);
         return role === "owner" ? "群主" : role === "admin" ? "管理员" : "";
     };
-    type MemberEntry = { key: string; name: string; avatar?: string; muteMs: number };
+    type MemberEntry = { key: string; name: string; avatar?: string; avatars?: (string | undefined)[]; muteMs: number };
     const memberEntries: MemberEntry[] = session.isGroup
         ? [
-            ...(session.isSpectator ? [] : [{
+            // 几个身份合成一个「我」：群主 / 管理员 / 禁言一起算
+            ...(session.isSpectator ? [] : [groupIdentities.length > 1 ? {
+                key: GROUP_SELF_KEY,
+                name: `我（${groupIdentities.map(identity => identity.name).join("、")}）`,
+                avatars: groupIdentities.map(identity => identity.avatarUrl || undefined),
+                muteMs: getGroupMuteRemainingMs(session, GROUP_SELF_KEY),
+            } : {
                 key: GROUP_SELF_KEY,
                 name: `${userName}（我）`,
-                avatar: userIdentity?.avatarUrl || undefined,
+                avatar: (activeGroupIdentity || userIdentity)?.avatarUrl || undefined,
                 muteMs: getGroupMuteRemainingMs(session, GROUP_SELF_KEY),
             }]),
             ...groupChars.map(c => ({
@@ -675,6 +714,43 @@ export function ChatSettingsPanel({
             saveChatSessions(sessions);
             Object.assign(session, updates);
         }
+    };
+
+    /** 再加一个身份进群：老群先把绑定的那个记成主身份；群里出一条「A邀请B加入了群聊」 */
+    const addGroupIdentity = (identityId: string) => {
+        const added = allUserIdentities.find(identity => identity.id === identityId);
+        if (!added) return;
+        const ids = [...myGroupIdentities.map(identity => identity.id), identityId];
+        const actorName = (activeGroupIdentity || myGroupIdentities[0])?.name || userName;
+        updateSession({
+            userIdentityIds: ids,
+            activeUserIdentityId: activeGroupIdentity?.id || ids[0],
+        });
+        pushChatMessage({
+            sessionId: session.id,
+            role: "user",
+            content: buildGroupAdminNoticeText("invite", actorName, added.name),
+            mediaType: "group_admin_notice",
+            mediaData: { adminAction: "invite", adminActorName: actorName, adminTargetName: added.name },
+        });
+        setShowAddIdentity(false);
+        setIdentityVersion(v => v + 1);
+    };
+    /** 改某个身份的群昵称：主身份写原来的 userNickname，其余身份各存一份 */
+    const saveIdentityNickname = (identityId: string, value: string) => {
+        const next = value.trim();
+        const firstId = groupIdentities[0]?.id;
+        if (groupIdentities.length === 0 || identityId === firstId) {
+            setUserNickname(next);
+            updateSession({ userNickname: next || undefined });
+        } else {
+            const map = { ...(session.userIdentityNicknames || {}) };
+            if (next) map[identityId] = next;
+            else delete map[identityId];
+            updateSession({ userIdentityNicknames: Object.keys(map).length > 0 ? map : undefined });
+        }
+        setIdentityNicknameEdit(null);
+        setIdentityVersion(v => v + 1);
     };
 
     const handleClearHistory = () => {
@@ -847,6 +923,7 @@ export function ChatSettingsPanel({
                                     msg={msg}
                                     charName={senderChar?.name}
                                     userName={userIdentity?.name || "你"}
+                                    userDisplayName={userNickname.trim() || undefined}
                                     groupSize={session.isGroup ? (session.participantIds?.length || 0) + (session.isSpectator ? 0 : 1) : undefined}
                                     characterId={msg.senderCharacterId || session.contactId}
                                     defaultTranslationExpanded={session.collapseBilingualTranslation !== false ? false : true}
@@ -884,6 +961,16 @@ export function ChatSettingsPanel({
                             <ChevronRight size={16} />
                         </div>
                     </button>
+                    {!showIdentityGroup && (
+                    <button className="menu-item" onClick={() => setUserNicknameDraft(userNickname)}>
+                        <ChatInfoIcon icon={User} color={BINDING_ACCENTS.identity} />
+                        <div className="menu-label-group"><span className="menu-label">{session.isGroup ? "我在群里的昵称" : "我的网名"}</span></div>
+                        <div className="menu-right">
+                            <span className="menu-desc mr-1">{userNickname || "未设置"}</span>
+                            <ChevronRight size={16} />
+                        </div>
+                    </button>
+                    )}
                     <button className="menu-item" onClick={openSearchPanel}>
                         <ChatInfoIcon icon={Search} color={BINDING_ACCENTS.api} />
                         <div className="menu-label-group"><span className="menu-label">查找聊天记录</span></div>
@@ -900,6 +987,49 @@ export function ChatSettingsPanel({
                         </button>
                     )}
                 </div>
+
+                {/* 我在群里的身份：一个群里可以有好几个我，点身份改群昵称 */}
+                {showIdentityGroup && (
+                    <div className="menu-group" data-ui="group-identities">
+                        <div className="menu-item" style={{ cursor: "default" }}>
+                            <ChatInfoIcon icon={User} color={BINDING_ACCENTS.identity} />
+                            <div className="menu-label-group"><span className="menu-label">我在群里的身份</span></div>
+                        </div>
+                        {myGroupIdentities.map(identity => {
+                            const nick = identityNickname(identity.id);
+                            const speaking = myGroupIdentities.length > 1 && identity.id === activeGroupIdentity?.id;
+                            return (
+                                <button
+                                    key={identity.id}
+                                    className="menu-item"
+                                    style={{ paddingLeft: 72 }}
+                                    onClick={() => setIdentityNicknameEdit({ id: identity.id, name: identity.name, draft: nick })}
+                                >
+                                    <div className="w-[24px] h-[24px] rounded-full overflow-hidden bg-[var(--c-input)] shrink-0 flex items-center justify-center">
+                                        {identity.avatarUrl ? <img src={identity.avatarUrl} className="w-full h-full object-cover" alt="" /> : <span className="ts-11">{(identity.name || "我")[0]}</span>}
+                                    </div>
+                                    <div className="menu-label-group" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                        <span className="menu-label">{identity.name}</span>
+                                        {speaking && <span className="chat-identity-speaking">发言中</span>}
+                                    </div>
+                                    <div className="menu-right">
+                                        <span className="menu-desc mr-1">{nick ? `昵称 ${nick}` : "未设昵称"}</span>
+                                        <ChevronRight size={14} />
+                                    </div>
+                                </button>
+                            );
+                        })}
+                        {addIdentityCandidates.length > 0 && (
+                            <button className="menu-item" style={{ paddingLeft: 72 }} onClick={() => setShowAddIdentity(true)}>
+                                <div className="w-[24px] h-[24px] rounded-full shrink-0 flex items-center justify-center text-[var(--c-icon)]" style={{ border: "1px dashed currentColor" }}>
+                                    <Plus size={14} />
+                                </div>
+                                <div className="menu-label-group"><span className="menu-label">再加一个身份</span></div>
+                                <div className="menu-right"><ChevronRight size={14} /></div>
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 {/* Group member management */}
                 {session.isGroup && (
@@ -927,9 +1057,19 @@ export function ChatSettingsPanel({
                                     style={{ paddingLeft: 72, ...(actionable ? {} : { cursor: "default" }) }}
                                     onClick={() => { if (actionable) setMemberActionKey(entry.key); }}
                                 >
+                                    {entry.avatars ? (
+                                        <div className="chat-member-avatar-stack">
+                                            {entry.avatars.map((url, i) => (
+                                                <div key={i} className="w-[24px] h-[24px] rounded-full overflow-hidden bg-[var(--c-input)] shrink-0 flex items-center justify-center">
+                                                    {url ? <img src={url} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : (
                                     <div className="w-[24px] h-[24px] rounded-full overflow-hidden bg-[var(--c-input)] shrink-0 flex items-center justify-center">
                                         {entry.avatar ? <img src={entry.avatar} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}
                                     </div>
+                                    )}
                                     <div className="menu-label-group">
                                         <span className="menu-label">{entry.name}</span>
                                         {entry.muteMs > 0 && (
@@ -1143,6 +1283,22 @@ export function ChatSettingsPanel({
                             </>
                         )}
                         <div className="menu-item">
+                            <ChatInfoIcon icon={Mic} color={BINDING_ACCENTS.voice} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">语音条单击转文字</span>
+                                <span className="menu-desc">开启：单击转文字，长按菜单里播放；关闭：单击播放，长按菜单里转文字</span>
+                            </div>
+                            <div className="menu-right">
+                                <Toggle
+                                    checked={voiceTapToText}
+                                    onChange={c => {
+                                        setVoiceTapToText(c);
+                                        updateSession({ voiceTapToText: c });
+                                    }}
+                                />
+                            </div>
+                        </div>
+                        <div className="menu-item">
                             <ChatInfoIcon icon={Smile} color={BINDING_ACCENTS.preset} />
                             <div className="menu-label-group">
                                 <span className="menu-label">丢弃无效表情包</span>
@@ -1158,6 +1314,24 @@ export function ChatSettingsPanel({
                                 />
                             </div>
                         </div>
+                        {!session.isGroup && (
+                            <div className="menu-item">
+                                <ChatInfoIcon icon={MessageSquare} color={BINDING_ACCENTS.identity} />
+                                <div className="menu-label-group">
+                                    <span className="menu-label">系统提示显示备注</span>
+                                    <span className="menu-desc">拍一拍、转账等灰色提示里用备注；关闭用大名</span>
+                                </div>
+                                <div className="menu-right">
+                                    <Toggle
+                                        checked={sysNoticeUseAlias}
+                                        onChange={c => {
+                                            setSysNoticeUseAlias(c);
+                                            updateSession({ sysNoticeUseAlias: c });
+                                        }}
+                                    />
+                                </div>
+                            </div>
+                        )}
                         <div className="menu-item">
                             <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.api} />
                             <div className="menu-label-group">
@@ -1202,6 +1376,49 @@ export function ChatSettingsPanel({
                                     onChange={c => {
                                         setOfflineSummaryRetry(c);
                                         updateSession({ offlineSummaryRetry: c });
+                                    }}
+                                />
+                            </div>
+                        </div>
+                        <button className="menu-item" onClick={() => { setQuickReactionDraft([...quickReactions]); setQuickReactionSlot(0); }}>
+                            <ChatInfoIcon icon={SmilePlus} color={BINDING_ACCENTS.preset} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">快捷回应</span>
+                                <span className="menu-desc">双击 TA 的消息时出现</span>
+                            </div>
+                            <div className="menu-right">
+                                <span className="menu-desc mr-1 chat-quick-reaction-summary">
+                                    {quickReactions.map((emoji, i) => <EmojiGlyph key={`${emoji}-${i}`} emoji={emoji} />)}
+                                </span>
+                                <ChevronRight size={16} />
+                            </div>
+                        </button>
+                        <button className="menu-item" onClick={() => setCharReactionDraft([...charReactions])}>
+                            <ChatInfoIcon icon={Heart} color={BINDING_ACCENTS.preset} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">TA 的回应表情</span>
+                                <span className="menu-desc">TA 给你的消息贴表情时能用的</span>
+                            </div>
+                            <div className="menu-right">
+                                <span className="menu-desc mr-1 chat-quick-reaction-summary">
+                                    {charReactions.slice(0, 4).map((emoji, i) => <EmojiGlyph key={`${emoji}-${i}`} emoji={emoji} />)}
+                                    {charReactions.length > 4 && <span className="chat-reaction-pool-more">+{charReactions.length - 4}</span>}
+                                </span>
+                                <ChevronRight size={16} />
+                            </div>
+                        </button>
+                        <div className="menu-item">
+                            <ChatInfoIcon icon={Hash} color={BINDING_ACCENTS.preset} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">显示回应数量</span>
+                                <span className="menu-desc">表情旁边显示几个人贴了</span>
+                            </div>
+                            <div className="menu-right">
+                                <Toggle
+                                    checked={showReactionCount}
+                                    onChange={c => {
+                                        setShowReactionCount(c);
+                                        updateSession({ showReactionCount: c });
                                     }}
                                 />
                             </div>
@@ -1467,6 +1684,45 @@ export function ChatSettingsPanel({
                 </div>
             )}
 
+            {/* 再加一个身份 */}
+            {showAddIdentity && (
+                <div className="modal-overlay" onClick={() => setShowAddIdentity(false)}>
+                    <div className="modal-dialog" onClick={e => e.stopPropagation()}>
+                        <span className="modal-header-title">再加一个身份</span>
+                        <div className="chat-contact-list">
+                            {addIdentityCandidates.map(identity => (
+                                <div key={identity.id} className="chat-contact-item" onClick={() => addGroupIdentity(identity.id)}>
+                                    <div className="chat-contact-avatar">
+                                        {identity.avatarUrl ? <img src={identity.avatarUrl} alt="" /> : <ChatFallbackAvatar />}
+                                    </div>
+                                    <span className="chat-contact-name">{identity.name}</span>
+                                </div>
+                            ))}
+                        </div>
+                        <button className="ui-btn ui-btn-ghost w-full" onClick={() => setShowAddIdentity(false)}>取消</button>
+                    </div>
+                </div>
+            )}
+
+            {/* 某个身份的群昵称 */}
+            {identityNicknameEdit && (
+                <div className="modal-overlay">
+                    <div className="modal-dialog">
+                        <div className="ts-17 font-semibold text-center text-[var(--c-text)]">{identityNicknameEdit.name}在群里的昵称</div>
+                        <Input
+                            type="text"
+                            value={identityNicknameEdit.draft}
+                            onChange={e => setIdentityNicknameEdit({ ...identityNicknameEdit, draft: e.target.value })}
+                            placeholder={identityNicknameEdit.name}
+                        />
+                        <div className="flex gap-3 w-full">
+                            <button onClick={() => setIdentityNicknameEdit(null)} className="ui-btn ui-btn-ghost flex-1">取消</button>
+                            <button onClick={() => saveIdentityNickname(identityNicknameEdit.id, identityNicknameEdit.draft)} className="ui-btn ui-btn-success flex-1">保存</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* Modal: Alias / Group Name */}
             {editingAlias && (
                 <div className="modal-overlay">
@@ -1487,6 +1743,31 @@ export function ChatSettingsPanel({
                                     updateSession({ alias });
                                 }
                                 setEditingAlias(false);
+                            }} className="ui-btn ui-btn-success flex-1">保存</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal: 我的网名 */}
+            {userNicknameDraft !== null && (
+                <div className="modal-overlay">
+                    <div className="modal-dialog">
+                        <div className="ts-17 font-semibold text-center text-[var(--c-text)]">{session.isGroup ? "我在群里的昵称" : "我的网名"}</div>
+                        <Input
+                            type="text"
+                            value={userNicknameDraft}
+                            onChange={e => setUserNicknameDraft(e.target.value)}
+                            placeholder={chatUserName}
+                        />
+                        <div className="menu-desc text-center">引用和名字里显示这个；不填就用「{chatUserName}」</div>
+                        <div className="flex gap-3 w-full">
+                            <button onClick={() => setUserNicknameDraft(null)} className="ui-btn ui-btn-ghost flex-1">取消</button>
+                            <button onClick={() => {
+                                const next = userNicknameDraft.trim();
+                                setUserNickname(next);
+                                updateSession({ userNickname: next || undefined });
+                                setUserNicknameDraft(null);
                             }} className="ui-btn ui-btn-success flex-1">保存</button>
                         </div>
                     </div>
@@ -1563,6 +1844,106 @@ export function ChatSettingsPanel({
 
             {/* Modal: Screen Effects */}
             {showScreenEffects && <ScreenEffectSettingsModal onClose={() => setShowScreenEffects(false)} />}
+            {charReactionDraft && (
+                <BottomSheet
+                    title="TA 的回应表情"
+                    onClose={() => setCharReactionDraft(null)}
+                    onDone={() => {
+                        if (charReactionDraft.length === 0) return;
+                        const isDefault = charReactionDraft.length === DEFAULT_QUICK_REACTIONS.length
+                            && charReactionDraft.every((emoji, i) => emoji === DEFAULT_QUICK_REACTIONS[i]);
+                        updateSession({ charReactions: isDefault ? undefined : charReactionDraft });
+                        setCharReactions(charReactionDraft);
+                        setCharReactionDraft(null);
+                    }}
+                >
+                    <div className="chat-reaction-pool">
+                        {charReactionDraft.length === 0 ? (
+                            <span className="menu-desc">至少留一个</span>
+                        ) : charReactionDraft.map(emoji => (
+                            <button
+                                key={emoji}
+                                type="button"
+                                className="chat-reaction-pool-item"
+                                aria-label={`去掉 ${emoji}`}
+                                onClick={() => setCharReactionDraft(prev => prev ? prev.filter(item => item !== emoji) : prev)}
+                            >
+                                <EmojiGlyph emoji={emoji} />
+                                <span className="chat-reaction-pool-remove" aria-hidden="true">×</span>
+                            </button>
+                        ))}
+                    </div>
+                    <div className="flex justify-end px-2 pb-1">
+                        <button
+                            type="button"
+                            className="menu-desc border-none bg-transparent px-1.5 py-1 cursor-pointer"
+                            onClick={() => setCharReactionDraft([...DEFAULT_QUICK_REACTIONS])}
+                        >恢复默认</button>
+                    </div>
+                    <EmojiPanel
+                        highlighted={charReactionDraft}
+                        onSelect={(emoji) => {
+                            // 点库里的：没有就加上，已经有了就去掉
+                            setCharReactionDraft(prev => {
+                                if (!prev) return prev;
+                                const key = stripEmojiVariation(emoji);
+                                return prev.some(item => stripEmojiVariation(item) === key)
+                                    ? prev.filter(item => stripEmojiVariation(item) !== key)
+                                    : [...prev, emoji];
+                            });
+                        }}
+                    />
+                </BottomSheet>
+            )}
+            {quickReactionDraft && (
+                <BottomSheet
+                    title="快捷回应"
+                    onClose={() => setQuickReactionDraft(null)}
+                    onDone={() => {
+                        const isDefault = quickReactionDraft.every((emoji, i) => emoji === DEFAULT_QUICK_REACTIONS[i]);
+                        updateSession({ quickReactions: isDefault ? undefined : quickReactionDraft });
+                        setQuickReactions(quickReactionDraft);
+                        setQuickReactionDraft(null);
+                    }}
+                >
+                    <div className="quick-reaction-slots">
+                        {quickReactionDraft.map((emoji, i) => (
+                            <button
+                                key={i}
+                                type="button"
+                                className="quick-reaction-slot"
+                                aria-label={`第 ${i + 1} 个：${emoji}`}
+                                {...(quickReactionSlot === i ? { "data-active": "" } : {})}
+                                onClick={() => setQuickReactionSlot(i)}
+                            >
+                                <EmojiGlyph emoji={emoji} />
+                            </button>
+                        ))}
+                    </div>
+                    <div className="flex justify-end px-2 pb-1">
+                        <button
+                            type="button"
+                            className="menu-desc border-none bg-transparent px-1.5 py-1 cursor-pointer"
+                            onClick={() => { setQuickReactionDraft([...DEFAULT_QUICK_REACTIONS]); setQuickReactionSlot(0); }}
+                        >恢复默认</button>
+                    </div>
+                    <EmojiPanel
+                        highlighted={quickReactionDraft}
+                        onSelect={(emoji) => {
+                            // 选了另一格里已经有的：两格互换，不出现两个一样的
+                            setQuickReactionDraft(prev => {
+                                if (!prev) return prev;
+                                const next = [...prev];
+                                const existing = next.indexOf(emoji);
+                                if (existing !== -1 && existing !== quickReactionSlot) next[existing] = next[quickReactionSlot];
+                                next[quickReactionSlot] = emoji;
+                                return next;
+                            });
+                            setQuickReactionSlot(slot => (slot + 1) % DEFAULT_QUICK_REACTIONS.length);
+                        }}
+                    />
+                </BottomSheet>
+            )}
 
             {/* Modal: Confirm Clear History */}
             {showConfirmClear && (
@@ -1707,7 +2088,8 @@ export function ChatSettingsPanel({
             {showSearch && (
                 <div style={{ position: "absolute", inset: 0, zIndex: 9999, background: "#ffffff" }}>
                 <div style={{ position: "absolute", inset: 0, background: "var(--c-page-body-bg)" }}>
-                    <PageShell title="查找聊天记录" onBack={closeSearchPanel}>
+                    {/* 聊天信息页是 portal 到聊天窗外面的（不吃单聊 CSS），但搜索结果是聊天气泡，挂上这个聊天的 scope 让美化照样生效 */}
+                    <PageShell title="查找聊天记录" onBack={closeSearchPanel} className={`session-${session.id}`}>
                         <div className="px-4 pt-2 pb-3 flex items-center gap-2">
                             <input
                                 autoFocus

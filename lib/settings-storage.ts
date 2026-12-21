@@ -16,7 +16,7 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { createBuiltinPreset, BUILTIN_PRESET_VERSION } from "./builtin-preset";
+import { createBuiltinPreset, BUILTIN_PRESET_VERSION, BUILTIN_PRESET_REACTION_PATCH, CHAT_REACTION_FORMAT_LINES, GROUP_CHAT_REACTION_FORMAT_LINES, BUILTIN_PRESET_AVATAR_PATCH, CHAT_AVATAR_FORMAT_LINES, GROUP_CHAT_AVATAR_FORMAT_LINES } from "./builtin-preset";
 import {
     NOVELAI_DEFAULT_MODEL,
     NOVELAI_DEFAULT_NOISE_SCHEDULE,
@@ -192,6 +192,9 @@ export function loadPresets(): PresetConfig[] {
 
         // Ensure built-in preset exists and is up-to-date
         const existingBuiltin = presets.find(p => p.builtIn);
+        if (existingBuiltin && applyBuiltinPresetPatches(existingBuiltin)) {
+            shouldPersistCleanup = true;
+        }
         if (!existingBuiltin) {
             const builtin = createBuiltinPreset();
             presets.unshift(builtin);
@@ -212,6 +215,56 @@ export function loadPresets(): PresetConfig[] {
     } catch {
         return [];
     }
+}
+
+/** 在某一节（### 标题）后面插一节；没有这一节就插在结尾的闭合标签前，再没有就接在最后 */
+function insertPresetSectionAfter(content: string, anchorHeading: string, sectionLines: readonly string[]): string {
+    const section = sectionLines.join("\n");
+    const anchor = content.indexOf(anchorHeading);
+    if (anchor !== -1) {
+        const next = content.indexOf("\n###", anchor + anchorHeading.length);
+        if (next !== -1) {
+            const before = content.slice(0, next).replace(/\n+$/, "");
+            return `${before}\n\n${section}\n${content.slice(next)}`;
+        }
+    }
+    const closing = content.match(/\n?<\/[a-z_]+>\s*$/);
+    if (closing?.index !== undefined) {
+        return `${content.slice(0, closing.index).replace(/\n+$/, "")}\n\n${section}\n${content.slice(closing.index)}`;
+    }
+    return content.trim() ? `${content.replace(/\n+$/, "")}\n\n${section}` : content;
+}
+
+/**
+ * 内置预设的一次性补丁：新功能只往对应条目里加一节，不升 BUILTIN_PRESET_VERSION（升版本会整份重写、自定义全丢）。
+ * 每个补丁只打一次（记在 builtInPatches）；用户之后自己删掉这一节也不会再加回来。返回有没有改动。
+ */
+function applyBuiltinPresetPatches(preset: PresetConfig): boolean {
+    const applied = new Set(preset.builtInPatches || []);
+    // 按顺序打：后面的补丁接在前面那节后面
+    const patches = [
+        { id: BUILTIN_PRESET_REACTION_PATCH, heading: "### 回应", anchor: "### 引用", chat: CHAT_REACTION_FORMAT_LINES, group: GROUP_CHAT_REACTION_FORMAT_LINES },
+        { id: BUILTIN_PRESET_AVATAR_PATCH, heading: "### 换头像", anchor: "### 回应", chat: CHAT_AVATAR_FORMAT_LINES, group: GROUP_CHAT_AVATAR_FORMAT_LINES },
+    ];
+    let changed = false;
+    for (const patch of patches) {
+        if (applied.has(patch.id)) continue;
+        preset.prompts = (preset.prompts || []).map(prompt => {
+            const content = typeof prompt.content === "string" ? prompt.content : "";
+            if (content.includes(patch.heading)) return prompt;
+            if (prompt.identifier === "chat_output_format") {
+                return { ...prompt, content: insertPresetSectionAfter(content, patch.anchor, patch.chat) };
+            }
+            if (prompt.identifier === "group_chat_format") {
+                return { ...prompt, content: insertPresetSectionAfter(content, patch.anchor, patch.group) };
+            }
+            return prompt;
+        });
+        applied.add(patch.id);
+        changed = true;
+    }
+    if (changed) preset.builtInPatches = [...applied];
+    return changed;
 }
 
 /** Reset the built-in preset to factory defaults. */
@@ -1004,6 +1057,7 @@ export function removeApiConfigReferences(apiConfigId: string): void {
         "mascotApiConfigId",
         "qaApiConfigId",
         "reasoningTranslateApiConfigId",
+        "mixologyApiConfigId",
     ] as const;
     for (const field of auxFields) {
         if (next[field] === apiConfigId) {
@@ -1048,6 +1102,7 @@ export function resolveBinding(
         voiceConfigId: global.voiceConfigId,
         presetId: global.presetId,
         userIdentityId: global.userIdentityId,
+        userIdentityIds: global.userIdentityIds && global.userIdentityIds.length > 1 ? [...global.userIdentityIds] : undefined,
         worldBookIds: global.worldBookIds ? [...global.worldBookIds] : undefined,
         regexIds: global.regexIds ? [...global.regexIds] : undefined,
     };
@@ -1056,7 +1111,11 @@ export function resolveBinding(
         if (slot.apiConfigId) resolved.apiConfigId = slot.apiConfigId;
         if (slot.voiceConfigId) resolved.voiceConfigId = slot.voiceConfigId;
         if (slot.presetId) resolved.presetId = slot.presetId;
-        if (slot.userIdentityId) resolved.userIdentityId = slot.userIdentityId;
+        if (slot.userIdentityId) {
+            resolved.userIdentityId = slot.userIdentityId;
+            // 绑了好几个身份就整组换上；只绑一个时把上一层的多选也盖掉
+            resolved.userIdentityIds = slot.userIdentityIds && slot.userIdentityIds.length > 1 ? [...slot.userIdentityIds] : undefined;
+        }
         if (slot.worldBookIds && slot.worldBookIds.length > 0) resolved.worldBookIds = [...slot.worldBookIds];
         if (slot.regexIds && slot.regexIds.length > 0) resolved.regexIds = [...slot.regexIds];
     };
@@ -1226,6 +1285,27 @@ export function resolveUserIdentity(characterId?: string, appId?: string): UserI
         return identities.find(i => i.id === resolved.userIdentityId) || identities[0];
     }
     return identities[0];
+}
+
+/**
+ * 这个角色（在这个应用里）绑的全部身份：一个角色可以绑好几个面具，我一个人演几个人。
+ * 第一个就是 resolveUserIdentity 给的那个；只绑了一个时返回一个。
+ */
+export function resolveUserIdentities(characterId?: string, appId?: string): UserIdentity[] {
+    const primary = resolveUserIdentity(characterId, appId);
+    if (!primary) return [];
+    const resolved = resolveBinding(loadBindingConfig(), characterId, appId);
+    const ids = resolved.userIdentityIds || [];
+    if (ids.length < 2 || ids[0] !== primary.id) return [primary];
+    const identities = loadUserIdentities();
+    const list = ids.map(id => identities.find(identity => identity.id === id)).filter((identity): identity is UserIdentity => Boolean(identity));
+    return list.length > 1 ? list : [primary];
+}
+
+/** 几个身份的名字连起来当 {{user}}：「小满、阿澈」 */
+export function joinUserIdentityNames(identities: UserIdentity[], fallback = "用户"): string {
+    const names = identities.map(identity => identity.name?.trim()).filter(Boolean);
+    return names.length > 0 ? names.join("、") : fallback;
 }
 
 // --- Migration from legacy CharacterSettingsOverride ---

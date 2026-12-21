@@ -16,6 +16,7 @@
 // 自动切换：按时间点（到几点开始用哪套，可以加好几个），或者跟着手机系统的深浅色（浅色 / 深色各用哪套）。
 // 自动开着时手动点了，按时间的到下一个时间点之前听手动的；跟系统的到系统下次切换之前听手动的。
 
+import { NIGHT_STATE_MIRROR_KEY } from "./splash-first-paint";
 import { useSyncExternalStore } from "react";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { findScheme } from "./css-scheme-storage";
@@ -83,7 +84,8 @@ let revision = 0;
 
 /** 状态在 localStorage 另存一份：App 刚打开、IndexedDB 还没读出来时也知道用的哪套，
  *  不会先闪一下日间再变回去 */
-const STATE_MIRROR_KEY = "ai_phone_night_mode_mirror_v1";
+// 开屏第一帧的脚本也读这份（splash-first-paint），key 放在那边
+const STATE_MIRROR_KEY = NIGHT_STATE_MIRROR_KEY;
 let mirrorCache: string | null | undefined;
 
 function readMirror(): string | null {
@@ -295,13 +297,17 @@ export function sortPoints(points: AutoPoint[]): AutoPoint[] {
 }
 
 /** 按时间点，现在该用哪套：今天最后一个已经过了的点；一个都还没到就是昨天最后那个 */
-function setAt(now: Date, points: AutoPoint[]): string {
+function pointAt(now: Date, points: AutoPoint[]): string {
     const sorted = sortPoints(points);
     if (!sorted.length) return DAY_SET_ID;
     const m = now.getHours() * 60 + now.getMinutes();
     let current = sorted[sorted.length - 1].set;
     for (const point of sorted) if (minutesOf(point.time) <= m) current = point.set;
-    return existingSet(current);
+    return current;
+}
+
+function setAt(now: Date, points: AutoPoint[]): string {
+    return existingSet(pointAt(now, points));
 }
 
 /** 下一个时间点的时间戳 */
@@ -359,6 +365,27 @@ export function updateNightAuto(patch: Partial<Pick<NightModeState, "auto" | "po
         window.dispatchEvent(new CustomEvent(NIGHT_MODE_CHANGED_EVENT, { detail: { night: next.active !== DAY_SET_ID, set: next.active, source: "settings" } }));
     }
     tickNightAuto();
+}
+
+/** 开屏用：刚打开 App 这一刻该用哪套。只算不存；这时自建搭配的列表还没读出来，所以存的是哪套就信哪套 */
+export function lookSetAtBoot(now: Date = new Date()): string {
+    if (typeof window === "undefined") return DAY_SET_ID;
+    try {
+        const raw = JSON.parse(kvGet(STATE_KEY) || readMirror() || "{}") as Partial<NightModeState>;
+        const active = typeof raw.active === "string" ? raw.active : DAY_SET_ID;
+        if (raw.auto === "time" && Array.isArray(raw.points) && raw.points.length) {
+            if (typeof raw.manualUntil === "number" && now.getTime() < raw.manualUntil) return active;
+            return pointAt(now, raw.points);
+        }
+        if (raw.auto === "system") {
+            const dark = systemPrefersDark();
+            if (dark === null || raw.manualSystemDark === dark) return active;
+            return (dark ? raw.systemDark : raw.systemLight) || active;
+        }
+        return active;
+    } catch {
+        return DAY_SET_ID;
+    }
 }
 
 /** 自动切换对一次表：桌面每半分钟、回到前台、系统深浅色变了都调 */
@@ -483,7 +510,13 @@ export const nightSlotKeys = {
     reading: "reading.css",
     /** 阅读的文字颜色、全屏背景、背景亮度：这套改过的那几项，JSON（lib/reading-look） */
     readingLook: "reading.look",
+    /** 独家特调整个 App 的界面 CSS（lib/mixology/app-css） */
+    mixology: "mixology.css",
     mascot: "mascot.css",
+    /** 资源集市整个 App 的 CSS（components/resource-hub/hub-css-editor） */
+    resourceHub: "resourceHub.css",
+    /** 聊天插件开关：这套单独开 / 关过的插件，JSON { 插件 id: 开不开 }，没写的跟随日间（lib/chat-plugin-storage） */
+    chatPlugins: "chat.plugins",
     chatSession: (sessionId: string) => `chatSession.css:${sessionId}`,
     chatStatus: (sessionId: string) => `chatSession.status:${sessionId}`,
     /** 聊天背景：这套搭配单独一张图（聊天图片库的 id） */

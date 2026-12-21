@@ -6,7 +6,8 @@ import {
   loadRegexes,
   loadWorldBooks,
   resolveBinding,
-  resolveUserIdentity,
+  resolveUserIdentities,
+  joinUserIdentityNames,
 } from "./settings-storage";
 import type { ApiConfig, PresetConfig, RegexConfig, WorldBookConfig } from "./settings-types";
 import { assemblePromptPayload, type LLMMessage } from "./llm-prompt-assembler";
@@ -23,6 +24,7 @@ import { STORY_PARSER_VERSION } from "./story-parser";
 import { loadStoryMessages, replaceStoryMessages, type StoryExtraBindings, type StoryMessage } from "./story-storage";
 import type { ChatMessage } from "./chat-storage";
 import { MacroEngine } from "./macro-engine";
+import { createUserThoughtRunAttacher, isStoryUserThoughtEnabled, loadUserThoughtPrompts, storyUserThoughtKey } from "./user-thought";
 
 const DEFAULT_STORY_FOLD_TAGS = "think,thinking,summary";
 const DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS = "think,thinking";
@@ -68,6 +70,7 @@ function toHistoryMessage(message: StoryMessage, contextExcludedTags?: string): 
     createdAt: message.createdAt,
     // 剧情里的 system 消息就是「指令」发的系统指令：和聊天的系统指令一样单独成一条 system，不和前后合并
     ...(message.role === "system" ? { mediaType: "system_instruction" as const } : {}),
+    ...(message.userThought ? { userThought: message.userThought, userThoughtSeen: message.userThoughtSeen } : {}),
   };
 }
 
@@ -201,13 +204,13 @@ export async function generateStoryCompletion(
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
   const llmMessages = await buildStoryPromptMessages(characterId, history, preset, regexes, worldBooks, effectiveContextExcludedTags);
 
-  const userIdentity = resolveUserIdentity(characterId, "story");
-  const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
+  // 角色可以绑好几个身份：{{user}} 写成「小满、阿澈」
+  const macroEngine = new MacroEngine(character.name, joinUserIdentityNames(resolveUserIdentities(characterId, "story")));
 
   // 剧情一次生成很长：优先流式，避免 iOS Safari 约 60 秒无数据就断开（见 sendLLMRequestPreferStream）
   const rawOutput = await sendLLMRequestPreferStream(apiConfig, preset, llmMessages, regexes, {
     characterName: character.name,
-  }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: storyAppTags(options?.extra), characterId, signal: options?.signal });
+  }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: storyAppTags(options?.extra), characterId, signal: options?.signal, debugSessionId: sessionId ? storyUserThoughtKey(sessionId) : undefined });
 
   const parsed = parseStoryResponse(rawOutput, renderRegexes, {
     summaryTag,
@@ -266,12 +269,12 @@ export async function generateStoryContinuation(
   };
   const llmMessages = await buildStoryPromptMessages(characterId, [...history, instruction], preset, regexes, worldBooks, effectiveContextExcludedTags);
 
-  const userIdentity = resolveUserIdentity(characterId, "story");
-  const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
+  // 角色可以绑好几个身份：{{user}} 写成「小满、阿澈」
+  const macroEngine = new MacroEngine(character.name, joinUserIdentityNames(resolveUserIdentities(characterId, "story")));
 
   const rawOutput = await sendLLMRequestPreferStream(apiConfig, preset, llmMessages, regexes, {
     characterName: character.name,
-  }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: storyAppTags(options?.extra), characterId, signal: options?.signal });
+  }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: storyAppTags(options?.extra), characterId, signal: options?.signal, debugSessionId: storyUserThoughtKey(partial.sessionId) });
 
   const parsed = parseStoryResponse(joinStoryContinuation(partial.rawContent, rawOutput), renderRegexes, {
     summaryTag,
@@ -304,13 +307,16 @@ async function buildStoryPromptMessages(
     throw new ChatEngineError(`Character not found: ${characterId}`);
   }
 
-  const userIdentity = resolveUserIdentity(characterId, "story");
+  // 角色可以绑好几个身份：都进提示词，{{user}} 写成「小满、阿澈」
+  const userIdentities = resolveUserIdentities(characterId, "story");
+  const userIdentity = userIdentities[0] ?? null;
+  const userMacroName = joinUserIdentityNames(userIdentities);
   const historyMessages = pinPendingInstructions(
     history.filter(isPromptStoryMessage).map((message) => toHistoryMessage(message, contextExcludedTags)),
   );
   const memConfig = loadMemoryConfig();
   const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "story", {
-    userName: userIdentity?.name ?? "用户",
+    userName: userMacroName,
     history: historyMessages,
   });
 
@@ -320,14 +326,24 @@ async function buildStoryPromptMessages(
   ]);
 
   const now = new Date();
+  // {{user}}思维链：和聊天一样，角色看了的想法包一层放在那一串前面（前缀是聊天主页写的那段）；没看的不带。
+  // 侧栏开关关着就一点都不带
+  const thoughtEnabled = isStoryUserThoughtEnabled();
+  const userThoughtPrefix = thoughtEnabled
+    ? new MacroEngine(character.name, userMacroName).expand(loadUserThoughtPrompts().prefix).trim()
+    : "";
+  const attachUserThought = createUserThoughtRunAttacher(truncatedHistory, userThoughtPrefix);
 
   return assemblePromptPayload({
     character,
-    history: truncatedHistory,
+    history: thoughtEnabled
+      ? truncatedHistory.map((message) => ({ ...message, content: attachUserThought(message, message.content) }))
+      : truncatedHistory,
     preset,
     worldBooks,
     regexes,
     userIdentity,
+    userIdentities,
     appId: "story",
     scheduleSummary: buildCalendarScheduleMarker("character", characterId, getWeekStartIso(now)),
     currentSchedule: getCurrentCalendarScheduleForPrompt("character", characterId, now),
@@ -352,7 +368,12 @@ export async function previewStoryPromptPayload(
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
   const built = await buildStoryPromptMessages(characterId, history, preset, regexes, worldBooks, effectiveContextExcludedTags);
   // 日历、备忘录、经期是真正发请求时由 llm.request 加进去的，预览也跑一遍才和实际一致
-  const hooked = await applyLlmRequestHooksForPreview(preset, built, "story", { characterId, appTags: storyAppTags(options?.extra) });
+  const previewSessionId = history[history.length - 1]?.sessionId;
+  const hooked = await applyLlmRequestHooksForPreview(preset, built, "story", {
+    characterId,
+    appTags: storyAppTags(options?.extra),
+    sessionId: previewSessionId ? storyUserThoughtKey(previewSessionId) : undefined,
+  });
   return {
     messages: previewMessagesForApi(apiConfig, hooked.preset, hooked.messages),
     characterName: character.name,
@@ -371,8 +392,7 @@ export function rebuildStorySessionRenderCache(
   const effectiveFoldTags = options?.sessionFoldTags?.trim() || DEFAULT_STORY_FOLD_TAGS;
 
   const character = loadCharacters().find((c) => c.id === characterId);
-  const userIdentity = resolveUserIdentity(characterId, "story");
-  const macroEngine = new MacroEngine(character?.name ?? "", userIdentity?.name ?? "用户");
+  const macroEngine = new MacroEngine(character?.name ?? "", joinUserIdentityNames(resolveUserIdentities(characterId, "story")));
 
   const rebuilt = loadStoryMessages(sessionId).map((message) => {
     if (message.role !== "assistant") {

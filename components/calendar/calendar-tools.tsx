@@ -6,6 +6,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+    changeMemoTodo,
     clearCalendarMemos,
     clearUserCalendarEvents,
     deleteCalendarMemo,
@@ -18,6 +19,9 @@ import {
     type CalendarTodo,
 } from "@/lib/calendar-extras";
 import { formatIsoDate } from "@/lib/calendar-utils";
+import { memoColor } from "./schedule-banners";
+import { TodoAddButtons, TodoCountButton, TodoLead, TodoProgressFields, TodoSquare, TodoStepChecks, isProgressTodo } from "./todo-progress";
+import { CalendarItemMarks, TodoInputShell, TodoMoreMenu } from "./item-marks";
 
 /** 备忘录待办横幅颜色：插件里的 MEMO_BANNER_COLORS，顺序和文字都一样 */
 export const MEMO_BANNER_COLORS: Array<{ key: string; label: string }> = [
@@ -151,10 +155,13 @@ export function TodoListEditor({
     todos,
     onChange,
     allowDeadline,
+    bannerColor,
 }: {
     todos: CalendarTodo[];
     onChange: (todos: CalendarTodo[]) => void;
     allowDeadline: boolean;
+    /** 备忘录的横幅颜色：方框和横幅里一个颜色 */
+    bannerColor: string;
 }) {
     const listRef = useRef<HTMLDivElement>(null);
     const focusNewRef = useRef(false);
@@ -171,11 +178,13 @@ export function TodoListEditor({
     };
     return (
         <>
-            <div className="caltool-checklist" ref={listRef}>
+            <div className="caltool-checklist" data-wide={todos.some(isProgressTodo) ? "true" : undefined} ref={listRef}>
                 {todos.map((todo, index) => (
                     <div key={todo.id} className="caltool-check-row">
                         {todo.bullet ? (
                             <span className="caltool-bullet-mark" aria-hidden="true">•</span>
+                        ) : isProgressTodo(todo) ? (
+                            <TodoLead todo={todo} color={memoColor(bannerColor, todo)} />
                         ) : (
                             <input
                                 type="checkbox"
@@ -183,21 +192,24 @@ export function TodoListEditor({
                                 onChange={(event) => patch(index, { done: event.target.checked })}
                             />
                         )}
-                        <input
-                            type="text"
-                            className="ui-input"
-                            value={todo.text}
-                            placeholder={todo.bullet ? "要点" : "待办事项"}
-                            onChange={(event) => patch(index, { text: event.target.value })}
+                        <TodoInputShell todo={todo}>
+                            <input
+                                type="text"
+                                className="ui-input"
+                                value={todo.text}
+                                placeholder={todo.bullet ? "要点" : "待办事项"}
+                                onChange={(event) => patch(index, { text: event.target.value })}
+                            />
+                        </TodoInputShell>
+                        <TodoMoreMenu
+                            todo={todo}
+                            buttonClassName="caltool-icon-button"
+                            onChange={(next) => onChange(todos.map((item, i) => (i === index ? next : item)))}
+                            onDelete={() => onChange(todos.filter((_, i) => i !== index))}
                         />
-                        <button
-                            type="button"
-                            className="caltool-icon-button"
-                            aria-label={todo.bullet ? "删除要点" : "删除待办"}
-                            onClick={() => onChange(todos.filter((_, i) => i !== index))}
-                        >
-                            ×
-                        </button>
+                        {isProgressTodo(todo) ? (
+                            <TodoProgressFields todo={todo} onChange={(next) => onChange(todos.map((item, i) => (i === index ? next : item)))} />
+                        ) : null}
                         {allowDeadline && !todo.bullet ? (
                             <div className="caltool-deadline-editor">
                                 <span className="caltool-deadline-label">截止</span>
@@ -221,23 +233,13 @@ export function TodoListEditor({
                 ))}
             </div>
             <div className="caltool-add-rows">
-                {([false, true] as const).map((bullet) => (
-                    <button
-                        key={bullet ? "bullet" : "todo"}
-                        type="button"
-                        className="caltool-add-row"
-                        onClick={() => {
-                            focusNewRef.current = true;
-                            onChange([...todos, {
-                                id: makeId("todo"), text: "", done: false, dueDate: "", dueTime: "",
-                                createdAt: new Date().toISOString(),
-                                ...(bullet ? { bullet: true } : {}),
-                            }]);
-                        }}
-                    >
-                        {bullet ? "＋ 添加要点" : "＋ 添加待办"}
-                    </button>
-                ))}
+                <TodoAddButtons
+                    className="caltool-add-row"
+                    onAdd={(todo) => {
+                        focusNewRef.current = true;
+                        onChange([...todos, todo]);
+                    }}
+                />
             </div>
         </>
     );
@@ -358,11 +360,25 @@ function MemoViewer({ memoId, nav, close }: { memoId: string; nav: CalendarToolN
                             return (
                                 <div key={todo.id} className="caltool-view-todo is-bullet">
                                     <span className="caltool-bullet-mark" aria-hidden="true">•</span>
-                                    <span className="caltool-view-todo-content"><b>{todo.text}</b></span>
+                                    <span className="caltool-view-todo-content"><b>{todo.text}<CalendarItemMarks hidden={todo.hiddenFromChar} /></b></span>
                                 </div>
                             );
                         }
                         const deadline = formatTodoDeadline(todo);
+                        if (isProgressTodo(todo)) {
+                            return (
+                                <div key={todo.id} className={`caltool-view-todo${todo.done ? " is-done" : ""}`}>
+                                    {todo.target
+                                        ? <TodoCountButton todo={todo} onChange={(change) => changeMemoTodo(memo.id, todo.id, change)} />
+                                        : <TodoSquare todo={todo} />}
+                                    <span className="caltool-view-todo-content">
+                                        <b>{todo.text}<CalendarItemMarks flagged={todo.flagged} hidden={todo.hiddenFromChar} /></b>
+                                        {deadline ? <small>截止：{deadline}</small> : null}
+                                        {todo.steps ? <TodoStepChecks todo={todo} onChange={(change) => changeMemoTodo(memo.id, todo.id, change)} /> : null}
+                                    </span>
+                                </div>
+                            );
+                        }
                         return (
                             <label key={todo.id} className={`caltool-view-todo${todo.done ? " is-done" : ""}`}>
                                 <input
@@ -371,7 +387,7 @@ function MemoViewer({ memoId, nav, close }: { memoId: string; nav: CalendarToolN
                                     onChange={(event) => setMemoTodoDone(memo.id, todo.id, event.target.checked)}
                                 />
                                 <span className="caltool-view-todo-content">
-                                    <b>{todo.text}</b>
+                                    <b>{todo.text}<CalendarItemMarks flagged={todo.flagged} hidden={todo.hiddenFromChar} /></b>
                                     {deadline ? <small>截止：{deadline}</small> : null}
                                 </span>
                             </label>
@@ -442,7 +458,7 @@ function MemoEditor({ memoId, nav, close }: { memoId: string | null; nav: Calend
             <section className="caltool-section">
                 <label className="menu-desc">清单</label>
                 <div>
-                    <TodoListEditor todos={checklist} onChange={setChecklist} allowDeadline />
+                    <TodoListEditor todos={checklist} onChange={setChecklist} allowDeadline bannerColor={bannerColor} />
                 </div>
             </section>
             {source ? (
@@ -638,6 +654,43 @@ export function CalendarSeriesSaveChoice({ onCurrent, onAll, close }: {
                     className="caltool-series-save-option"
                     title="修改整个重复日程"
                     description="同步修改这个系列已有及之后生成的日程"
+                    icon="全"
+                    onClick={() => { close(); onAll(); }}
+                />
+            </div>
+        </ToolSheet>
+    );
+}
+
+/** 编辑重复系列里的一次、点删除时问范围，和上面「保存重复日程」同一个样子 */
+export function CalendarSeriesDeleteChoice({ onCurrent, onFollowing, onAll, close }: {
+    onCurrent: () => void;
+    onFollowing: () => void;
+    onAll: () => void;
+    close: () => void;
+}) {
+    return (
+        <ToolSheet title="删除重复日程" hideAction onBack={close} onDismiss={close}>
+            <p className="caltool-series-save-intro">这条日程属于一个重复系列。请选择要删除的范围。</p>
+            <div className="caltool-series-save-list">
+                <ClearOption
+                    className="caltool-series-save-option"
+                    title="仅删除这一次"
+                    description="只删当前这一天，其他日期保持原样"
+                    icon="1"
+                    onClick={() => { close(); onCurrent(); }}
+                />
+                <ClearOption
+                    className="caltool-series-save-option"
+                    title="删除这一次及以后"
+                    description="这一天和之后的都删掉，之前的保留"
+                    icon="后"
+                    onClick={() => { close(); onFollowing(); }}
+                />
+                <ClearOption
+                    danger
+                    title="删除整个重复日程"
+                    description="这个系列的所有日程、备注和待办都会删除"
                     icon="全"
                     onClick={() => { close(); onAll(); }}
                 />

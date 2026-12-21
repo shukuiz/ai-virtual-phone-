@@ -12,6 +12,7 @@ import { ContactCardGenerateFlow } from "@/components/chat/contact-card-generate
 import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { findStickerByName } from "@/lib/sticker-data";
 import { splitBilingualText } from "@/lib/bilingual-text";
+import { hasChatMath, normalizeChatMath, useChatMathPlugins } from "@/lib/chat-math";
 import { isInvisibleOrWhitespaceOnly } from "@/lib/rich-message-parser";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
@@ -39,6 +40,8 @@ interface MessageBubbleProps {
     /** 聊天里给 TA 起的备注（没有就是空）；只给引用里藏着的「@名字」用，红包、拍一拍等仍用 charName */
     charDisplayName?: string;
     userName?: string;
+    /** 这个聊天里我的网名（没填就是空）；和 charDisplayName 一样只给引用里的「@名字」用 */
+    userDisplayName?: string;
     onSystemMessage?: (text: string) => void;
     groupSize?: number;
     onShowDetail?: (msg: ChatMessage) => void;
@@ -47,6 +50,12 @@ interface MessageBubbleProps {
     onActionSelect?: (text: string) => void;
     displayContent?: string;
     defaultTranslationExpanded?: boolean;
+    /** 语音条：给了就是「单击转文字」，单击语音条调这个，不播放 */
+    onVoiceTap?: () => void;
+    /** 语音条：这个数一变就播放一次（正在播就停），长按菜单里的「播放」用 */
+    voicePlayNonce?: number;
+    /** 语音条开始 / 停止播放时告诉外面，长按菜单好显示「播放」还是「停止播放」 */
+    onVoicePlayingChange?: (playing: boolean) => void;
 }
 
 /** 聊天插件自定义消息气泡：把裸 DOM 容器交给注册了该 kind 的插件渲染 */
@@ -90,7 +99,7 @@ function PluginKindBubble({ msg, kind }: { msg: ChatMessage; kind: string }) {
  * Renders a message bubble based on its mediaType.
  * Falls back to ReactMarkdown for plain text messages.
  */
-export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, charDisplayName, userName, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, displayContent, defaultTranslationExpanded = false }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, charDisplayName, userName, userDisplayName, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, displayContent, defaultTranslationExpanded = false, onVoiceTap, voicePlayNonce, onVoicePlayingChange }: MessageBubbleProps) {
     switch (msg.mediaType) {
         case "red_packet":
             return <RedPacketBubble msg={msg} charName={charName} userName={userName} groupSize={groupSize} onShowDetail={onShowDetail} />;
@@ -115,7 +124,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
         case "dice":
             return <DiceBubble msg={msg} />;
         case "quote":
-            return <QuoteBubble msg={msg} displayContent={displayContent} defaultTranslationExpanded={defaultTranslationExpanded} charName={charDisplayName || charName} userName={userName} />;
+            return <QuoteBubble msg={msg} displayContent={displayContent} defaultTranslationExpanded={defaultTranslationExpanded} charName={charDisplayName || charName} userName={userDisplayName || userName} />;
         case "music_share":
             return <MusicShareBubble msg={msg} onPlay={onMusicPlay} />;
         case "media_file":
@@ -123,7 +132,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
         case "xiaohongshu_note_share":
             return <XiaohongshuShareBubble msg={msg} />;
         case "audio":
-            return <VoiceMessageBubble msg={msg} characterId={characterId} onUpdate={onUpdate} defaultTranslationExpanded={defaultTranslationExpanded} />;
+            return <VoiceMessageBubble msg={msg} characterId={characterId} onUpdate={onUpdate} defaultTranslationExpanded={defaultTranslationExpanded} onTap={onVoiceTap} playNonce={voicePlayNonce} onPlayingChange={onVoicePlayingChange} />;
         default: {
             // 聊天插件自定义消息类型：mediaType = "plugin:<kind>"，由注册插件渲染
             if (msg.mediaType?.startsWith("plugin:")) {
@@ -161,10 +170,15 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
     if (prev.charName !== next.charName) return false;
     if (prev.charDisplayName !== next.charDisplayName) return false;
     if (prev.userName !== next.userName) return false;
+    if (prev.userDisplayName !== next.userDisplayName) return false;
     if (prev.groupSize !== next.groupSize) return false;
     if (prev.characterId !== next.characterId) return false;
     if (prev.displayContent !== next.displayContent) return false;
     if (prev.defaultTranslationExpanded !== next.defaultTranslationExpanded) return false;
+    // 语音条单击方式切换、长按菜单点了播放：这几个变了要重画（函数本身每次都是新的，只看有没有）
+    if (!!prev.onVoiceTap !== !!next.onVoiceTap) return false;
+    if (!!prev.onVoicePlayingChange !== !!next.onVoicePlayingChange) return false;
+    if (prev.voicePlayNonce !== next.voicePlayNonce) return false;
     return true;
 });
 
@@ -483,6 +497,20 @@ const MARKDOWN_COMPONENTS = {
     content: ({ node, ...props }: any) => <div className="rm-content" {...props} />
 } as any;
 
+function ChatMarkdown({ text }: { text: string }) {
+    const markdown = useMemo(() => normalizeChatMath(text), [text]);
+    const math = useChatMathPlugins(useMemo(() => hasChatMath(markdown), [markdown]));
+    return (
+        <ReactMarkdown
+            remarkPlugins={math ? [remarkGfm, math.remarkMath, remarkBreaks, remarkCjkFriendly] : [remarkGfm, remarkBreaks, remarkCjkFriendly]}
+            rehypePlugins={math ? [rehypeRaw, math.rehypeKatex] : [rehypeRaw]}
+            components={MARKDOWN_COMPONENTS}
+        >
+            {markdown}
+        </ReactMarkdown>
+    );
+}
+
 function MarkdownTextContent({
     content,
     onActionSelect,
@@ -540,9 +568,7 @@ function MarkdownTextContent({
             <div className="chat-markdown hide-scrollbar break-words" ref={containerRef}>
                 {styles && <style dangerouslySetInnerHTML={{ __html: styles }} />}
                 {mdCleaned && (
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkCjkFriendly]} rehypePlugins={[rehypeRaw]} components={MARKDOWN_COMPONENTS}>
-                        {mdCleaned}
-                    </ReactMarkdown>
+                    <ChatMarkdown text={mdCleaned} />
                 )}
                 {payUrls.map((u, i) => <ScanPayCard key={`pay-${i}`} url={u} />)}
             </div>
@@ -563,9 +589,7 @@ function MarkdownTextContent({
                     <div key={`md-${i}`}>
                         {styles && <style dangerouslySetInnerHTML={{ __html: styles }} />}
                         {mdContent && (
-                            <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkCjkFriendly]} rehypePlugins={[rehypeRaw]} components={MARKDOWN_COMPONENTS}>
-                                {mdContent}
-                            </ReactMarkdown>
+                            <ChatMarkdown text={mdContent} />
                         )}
                     </div>
                 );
@@ -1629,11 +1653,13 @@ interface MediaDetailModalProps {
     msg: ChatMessage;
     userName: string;
     groupSize?: number;
+    /** 聊天番外里的红包、转账、代付只是故事：领取、退还、代付照常改状态，不动钱包 */
+    walletless?: boolean;
     onAccept: (updatedMsg: ChatMessage, sysText: string, actionType: string) => void;
     onClose: () => void;
 }
 
-export function MediaDetailModal({ msg, userName, groupSize, onAccept, onClose }: MediaDetailModalProps) {
+export function MediaDetailModal({ msg, userName, groupSize, walletless, onAccept, onClose }: MediaDetailModalProps) {
     const d = msg.mediaData;
     const isRedPacket = msg.mediaType === "red_packet";
     const isTransfer = msg.mediaType === "transfer";
@@ -1711,6 +1737,17 @@ export function MediaDetailModal({ msg, userName, groupSize, onAccept, onClose }
         const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.round(amount * 100) / 100) : 0;
         if (safeAmount <= 0) {
             setPaymentError("金额无效，无法代付。");
+            return;
+        }
+        if (walletless) {
+            const storyData = {
+                ...d,
+                status: "paid" as const,
+                paymentResolvedAt: new Date().toISOString(),
+                paymentPayerName: userName,
+            };
+            updateMessageMediaData(msg.id, storyData);
+            onAccept({ ...msg, mediaData: storyData }, `${userName}接受了${senderDisplay}的代付请求`, "accept_payment_request");
             return;
         }
         const result = payWithWalletBalance({
@@ -2339,7 +2376,7 @@ function synthesizeVoiceForMessage(msgId: string, characterId: string, speechTex
     return task;
 }
 
-function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpanded = false }: { msg: ChatMessage; characterId?: string; onUpdate?: (m: ChatMessage) => void; defaultTranslationExpanded?: boolean }) {
+function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpanded = false, onTap, playNonce, onPlayingChange }: { msg: ChatMessage; characterId?: string; onUpdate?: (m: ChatMessage) => void; defaultTranslationExpanded?: boolean; onTap?: () => void; playNonce?: number; onPlayingChange?: (playing: boolean) => void }) {
     const [playing, setPlaying] = useState(false);
     const [synthesizing, setSynthesizing] = useState(false);
     const [synthFailed, setSynthFailed] = useState(false);
@@ -2395,12 +2432,17 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         setSynthFailed(false);
         synthesizeVoiceForMessage(msg.id, characterId, speechText)
             .then((dataUrl) => {
-                if (!mountedRef.current) return;
+                const save = () => onUpdate?.({ ...msg, mediaUrl: dataUrl, mediaData: { ...msg.mediaData, synthesizedFromText: speechText } });
+                // 合成途中离开了聊天：不播，但结果照样存进消息，下次点开不用再合成一遍（再花一次钱）
+                if (!mountedRef.current) {
+                    save();
+                    return;
+                }
                 setSynthesizing(false);
                 // 先出声再落状态：onUpdate 会让整条消息列表重渲染（数组复制 + 全部
                 // 气泡 diff），排在 playSrc 之前等于让用户多等一次列表更新才听到声音。
                 playSrc(dataUrl);
-                onUpdate?.({ ...msg, mediaUrl: dataUrl, mediaData: { ...msg.mediaData, synthesizedFromText: speechText } });
+                save();
             })
             .catch(() => {
                 if (!mountedRef.current) return;
@@ -2411,6 +2453,20 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
 
     useEffect(() => () => { audioRef.current?.pause(); }, []);
 
+    // 单击转文字时，播放从长按菜单来：数一变就当成点了一下播放键
+    const handlePlayRef = useRef(handlePlay);
+    handlePlayRef.current = handlePlay;
+    const lastPlayNonceRef = useRef(playNonce);
+    useEffect(() => {
+        if (playNonce === undefined || playNonce === lastPlayNonceRef.current) return;
+        lastPlayNonceRef.current = playNonce;
+        handlePlayRef.current();
+    }, [playNonce]);
+    const onPlayingChangeRef = useRef(onPlayingChange);
+    onPlayingChangeRef.current = onPlayingChange;
+    useEffect(() => { onPlayingChangeRef.current?.(playing || synthesizing); }, [playing, synthesizing]);
+    useEffect(() => () => { onPlayingChangeRef.current?.(false); }, []);
+
     // Wave bars — slightly irregular heights so the idle state already looks intentional.
     const barCount = Math.min(Math.max(4, Math.round(duration / 2)), 9);
     const barHeights = Array.from({ length: barCount }, (_, i) => {
@@ -2420,7 +2476,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     });
 
     return (
-        <div className="voice-msg-bubble" onClick={handlePlay}
+        <div className="voice-msg-bubble" onClick={onTap ?? handlePlay}
             style={{ minWidth: `${Math.min(60 + duration * 8, 220)}px` }}
         >
             <div className="voice-msg-icon-shell">
@@ -2443,7 +2499,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
                     />
                 ))}
             </div>
-            <span className="voice-msg-dur">{synthesizing ? "合成中…" : synthFailed ? "合成失败·点击重试" : `${duration}"`}</span>
+            <span className="voice-msg-dur">{synthesizing ? "合成中…" : synthFailed ? (onTap ? "合成失败·长按重试" : "合成失败·点击重试") : `${duration}"`}</span>
         </div>
     );
 }

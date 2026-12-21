@@ -17,6 +17,8 @@ import { formatCharacterRelationsForPrompt } from "./character-world-storage";
 import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeContext } from "./character-time";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { buildGroupAdminBracketText } from "./group-admin";
+import { formatUserReactionNote } from "./chat-reactions";
+import { resolveUserIdentities } from "./settings-storage";
 
 export type LLMMessageRole = "system" | "user" | "assistant" | "tool";
 export type LLMToolCallPayload = { id: string; name: string; args: Record<string, unknown>; thoughtSignature?: string };
@@ -50,6 +52,8 @@ export interface AssemblerInput {
     worldBooks: WorldBookConfig[];
     regexes: RegexConfig[];
     userIdentity?: UserIdentity | null;
+    /** 角色绑了好几个身份（绑定里多选）时的全部身份，第一个同 userIdentity。不传就按角色 + appId 的绑定自己找 */
+    userIdentities?: UserIdentity[];
     userName?: string;
     appId?: string;
     /** Multi-tag filtering: entry is included only when ALL its tags ⊆ appTags. Overrides appId for tag matching. */
@@ -71,6 +75,7 @@ export interface AssemblerInput {
     recentBlocks?: RecentBlock[];          // per-feature recent data blocks; last block wraps history
     unifiedRecentItems?: UnifiedRecentItem[]; // chronological short-term timeline mixing events and surviving history
     customStickerNames?: string;           // comma-separated custom sticker names for {{customStickers}} macro
+    quickReactions?: string;               // 这个聊天能贴的三个表情（「💗、❕、💦」）for {{quickReactions}} macro
     customStickerExample?: string;         // e.g. [表情包:小猫疑惑] for {{stickerExample}} macro
     musicLocal?: string;                   // local music titles for {{musicLocal}} macro
     musicCloud?: string;                   // netease playlist summary for {{musicCloud}} macro
@@ -322,6 +327,52 @@ export function buildUserPersonaText(userIdentity: UserIdentity | null | undefin
     } else {
         parts.push(`The user's name is ${resolvedUserName}.`);
     }
+    return parts.join("\n");
+}
+
+/**
+ * 双 user 群：用户在群里有好几个身份，各写一段人设。
+ * 说清楚这几个人都是用户在演、各是各的群成员，模型不能替他们任何一个说话。
+ */
+export function buildGroupUserPersonasText(identities: UserIdentity[], activeName: string): string {
+    const names = identities.map(identity => identity.name).join(", ");
+    return [
+        `The user plays ${identities.length} separate members of this group: ${names}. They are different people in the story, but every line from any of them is written by the user — never write lines for any of them. Their messages in the chat history are labelled with their own names.`,
+        `The user is currently speaking as ${activeName}.`,
+        ...identities.map(describeUserIdentityBlock),
+    ].join("\n\n");
+}
+
+/**
+ * 一个角色绑了好几个身份（单聊、剧情……）：用户一个人演这几个人，各写一段人设。
+ * 用户的一条消息里可能是其中一个、也可能几个人一起说话；模型不能替他们任何一个说话或行动。
+ */
+export function buildMultiUserPersonaText(identities: UserIdentity[]): string {
+    const names = identities.map(identity => identity.name).join(", ");
+    return [
+        `The user plays ${identities.length} people at once: ${names}. They are different people in the story, but every line and action from any of them is written by the user — one message may come from one of them or several. Never write lines or actions for any of them.`,
+        ...identities.map(describeUserIdentityBlock),
+    ].join("\n\n");
+}
+
+/** 自动找角色绑的几个身份：第一个得跟传进来的 userIdentity 是同一个，才认（别的场景传了别的身份就不掺） */
+function autoBoundUserIdentities(characterId: string | undefined, appId: string, primary: UserIdentity | null | undefined): UserIdentity[] {
+    if (!characterId || !primary) return [];
+    try {
+        const list = resolveUserIdentities(characterId, appId);
+        return list.length > 1 && list[0].id === primary.id ? list : [];
+    } catch {
+        return [];
+    }
+}
+
+function describeUserIdentityBlock(identity: UserIdentity): string {
+    const parts: string[] = [`[${identity.name}]`];
+    if (identity.gender && identity.gender !== "保密") parts.push(`Gender: ${identity.gender}`);
+    if (identity.age) parts.push(`Age: ${identity.age}`);
+    if (identity.occupation) parts.push(`Occupation: ${identity.occupation}`);
+    if (identity.bio) parts.push(`Bio: ${identity.bio}`);
+    if (identity.customSettings) parts.push(identity.customSettings);
     return parts.join("\n");
 }
 
@@ -642,6 +693,15 @@ function pushChronologicalShortTermBlocks(params: {
                 marker: `History [${item.historyIndex}] (retracted)`,
                 fromHistory: true,
             });
+        } else if (msg.role === "assistant" && msg.userReaction) {
+            blocks.push({
+                text: formatUserReactionNote(resolvedUserName, msg.userReaction),
+                role: "system",
+                depth,
+                order: 1000,
+                marker: `History [${item.historyIndex}] (reaction)`,
+                fromHistory: true,
+            });
         }
     });
 
@@ -687,7 +747,12 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     const timedWakeElapsedMinutes = input.timedWakeElapsedMinutes ?? 0;
     const timedWakeIntent = input.timedWakeIntent ?? "";
     const periodCareContext = input.periodCareContext ?? "";
-    const resolvedUserName = userIdentity?.name || userName;
+    // 角色绑了好几个身份：人设都写进去，{{user}} 写成「小满、阿澈」
+    const boundIdentities = input.userIdentities ?? autoBoundUserIdentities(character?.id, appId, userIdentity);
+    const multiIdentities = boundIdentities.length > 1 ? boundIdentities : null;
+    const resolvedUserName = multiIdentities
+        ? multiIdentities.map(identity => identity.name).join("、")
+        : (userIdentity?.name || userName);
     const blocks: PromptBlock[] = [];
     const timeAware = resolveTimeAware(input.timeAware);
     const promptTimeContext = input.timeContext ?? buildCharacterTimeContext(character.timeZone);
@@ -726,7 +791,9 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         engine.lastMessage = history.length > 0 ? history[history.length - 1].content : "";
         engine.description = character.persona ?? "";
         engine.personality = character.personality ?? "";
-        engine.persona = userIdentity?.bio ?? "";
+        engine.persona = multiIdentities
+            ? multiIdentities.map(identity => `${identity.name}：${identity.bio || ""}`).join("\n")
+            : userIdentity?.bio ?? "";
         engine.stateStr = stateStr;
         engine.followUpCount = followUpCount;
         engine.followUpDelay = followUpDelay;
@@ -734,6 +801,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         engine.timedWakeIntent = timedWakeIntent;
         engine.periodCareContext = periodCareContext;
         engine.customStickerNames = input.customStickerNames ?? "";
+        engine.quickReactions = input.quickReactions ?? "";
         engine.customStickerExample = input.customStickerExample ?? "";
         engine.musicLocal = input.musicLocal ?? "";
         engine.musicCloud = input.musicCloud ?? "";
@@ -795,7 +863,9 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         engine.cocreateArchivedChapterContext = input.cocreateArchivedChapterContext ?? "";
         engine.cocreateWriterNotebook = input.cocreateWriterNotebook ?? "";
 
-        const userPersonaText = buildUserPersonaText(userIdentity, resolvedUserName);
+        const userPersonaText = multiIdentities
+            ? buildMultiUserPersonaText(multiIdentities)
+            : buildUserPersonaText(userIdentity, resolvedUserName);
         const processingOrder = buildProcessingOrder(preset!);
 
         // Classify WB entries for marker placement
@@ -1105,6 +1175,15 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                     marker: `History [${distFromBottom}] (retracted)`,
                     fromHistory: true,
                 });
+            } else if (msg.role === "assistant" && msg.userReaction) {
+                blocks.push({
+                    text: formatUserReactionNote(resolvedUserName, msg.userReaction),
+                    role: "system",
+                    depth: distFromBottom,
+                    order: 1000,
+                    marker: `History [${distFromBottom}] (reaction)`,
+                    fromHistory: true,
+                });
             }
         });
     }
@@ -1286,6 +1365,12 @@ export function formatRichMediaForHistory(msg: ChatMessage, userName: string, ch
             return `[表情包:${d?.label ?? "表情"}]`;
         case "quote":
             return `[引用:${d?.quotePreview ?? ""}]${msg.content}`;
+        case "avatar_change":
+            return "[换头像]";
+        case "reaction":
+            // {{user}} 自己贴表情的灰字不进上下文（被贴的那条后面已经写了）
+            if (msg.role === "user") return "";
+            return d?.reactionEmoji ? `[回应:${d.reactionEmoji}:${d.reactionPreview ?? ""}]` : "";
         case "music": {
             const artist = d?.musicArtist ? `-${d.musicArtist}` : "";
             return `[音乐:${d?.musicTitle ?? d?.label ?? "未知歌曲"}${artist}]`;
@@ -1679,6 +1764,8 @@ export interface GroupAssemblerInput {
     regexes: RegexConfig[];
     appTags?: string[];
     userIdentity?: UserIdentity | null;
+    /** 双 user 群里我用的全部身份（两个及以上才用）；userIdentity 是现在发言的那个 */
+    userIdentities?: UserIdentity[];
     userName?: string;
     groupName?: string;
     memberNames?: string;
@@ -1687,6 +1774,7 @@ export interface GroupAssemblerInput {
     unifiedRecentItems?: UnifiedRecentItem[];
     customStickerNames?: string;
     customStickerExample?: string;
+    quickReactions?: string;
     musicLocal?: string;
     musicCloud?: string;
     musicOnlineHint?: string;
@@ -1839,6 +1927,10 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
     } = input;
     const activeTags = input.appTags ? [...input.appTags] : ["group_chat"];
     const resolvedUserName = userIdentity?.name || userName;
+    // 双 user 群：{{user}} 是几个身份一起（「小满、阿澈」）——历史里 user 那几条是他们轮流说的
+    const macroUserName = input.userIdentities && input.userIdentities.length > 1
+        ? input.userIdentities.map(identity => identity.name).join("、")
+        : resolvedUserName;
     const blocks: PromptBlock[] = [];
     const timeAware = resolveTimeAware(input.timeAware);
     const groupTimeContext = input.timeContext
@@ -1860,7 +1952,9 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
     const SKIP_IN_MEMBER = new Set(["personaDescription"]);
 
     // 1. User persona block before members and chat history.
-    const userPersonaText = buildUserPersonaText(userIdentity, resolvedUserName);
+    const userPersonaText = input.userIdentities && input.userIdentities.length > 1
+        ? buildGroupUserPersonasText(input.userIdentities, resolvedUserName)
+        : buildUserPersonaText(userIdentity, resolvedUserName);
     blocks.push({
         text: wrapXml("personaDescription", userPersonaText),
         role: "system",
@@ -1901,7 +1995,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         for (const wb of m.worldBooks) {
             if (!isSharedBook(wb.id) || seenSharedBooks.has(wb.id)) continue;
             seenSharedBooks.add(wb.id);
-            const bookEngine = new MacroEngine((bookBinderNames.get(wb.id) ?? []).join("、"), resolvedUserName);
+            const bookEngine = new MacroEngine((bookBinderNames.get(wb.id) ?? []).join("、"), macroUserName);
             applyTimeContextToMacroEngine(bookEngine, groupTimeContext);
             const activated = (wb.entries || []).filter(entry =>
                 !entry.disable && isWorldBookEntryActivated(entry, activationContext));
@@ -1936,7 +2030,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
 
     for (const m of members) {
         const char = m.character;
-        const engine = new MacroEngine(char.name, resolvedUserName);
+        const engine = new MacroEngine(char.name, macroUserName);
         applyTimeContextToMacroEngine(
             engine,
             input.memberTimeContexts?.[char.id] ?? buildCharacterTimeContext(char.timeZone),
@@ -1949,6 +2043,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         engine.lastCharMessage = history.filter(msg => resolveHistoryPromptRole(msg) === "assistant").pop()?.content ?? "";
         engine.lastMessage = history.length > 0 ? history[history.length - 1].content : "";
         engine.customStickerNames = input.customStickerNames ?? "";
+        engine.quickReactions = input.quickReactions ?? "";
         engine.customStickerExample = input.customStickerExample ?? "";
         engine.musicLocal = input.musicLocal ?? "";
         engine.musicCloud = input.musicCloud ?? "";
@@ -2070,13 +2165,14 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         const memberNameStr = memberNames || members.map(m => m.character.name).join("、");
 
         // Create a macro engine for group-level prompts ({{char}} = all member names)
-        const groupEngine = new MacroEngine(memberNameStr, resolvedUserName);
+        const groupEngine = new MacroEngine(memberNameStr, macroUserName);
         applyTimeContextToMacroEngine(groupEngine, groupTimeContext);
         groupEngine.group = groupName || "";
         groupEngine.lastUserMessage = history.filter(msg => resolveHistoryPromptRole(msg) === "user").pop()?.content ?? "";
         groupEngine.lastCharMessage = history.filter(msg => resolveHistoryPromptRole(msg) === "assistant").pop()?.content ?? "";
         groupEngine.lastMessage = history.length > 0 ? history[history.length - 1].content : "";
         groupEngine.customStickerNames = input.customStickerNames ?? "";
+        groupEngine.quickReactions = input.quickReactions ?? "";
         groupEngine.customStickerExample = input.customStickerExample ?? "";
         groupEngine.musicLocal = input.musicLocal ?? "";
         groupEngine.musicCloud = input.musicCloud ?? "";

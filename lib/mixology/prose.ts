@@ -19,6 +19,12 @@ export type MixProseSegmentType = "dialogue" | "thought" | "accent" | "narration
  * - mode="display"：渲染前清洗（界面调用，不改存储）
  * 单条正则编译失败就跳过那条，绝不因为规则写错拦住整轮。
  */
+/** 一条滤网规则实际用的标志：总带 g，再加导入时带过来的 i / s / m / u */
+export function mixFilterFlags(rule: Pick<MixFilterRule, "flags">): string {
+    const extra = [...new Set((rule.flags ?? "").split(""))].filter((f) => "imsu".includes(f)).join("");
+    return `g${extra}`;
+}
+
 export function applyMixFilterRules(
     text: string,
     rules: MixFilterRule[] | undefined,
@@ -29,7 +35,7 @@ export function applyMixFilterRules(
     for (const rule of rules) {
         if (rule.mode !== mode || !rule.find) continue;
         try {
-            out = out.replace(new RegExp(rule.find, "g"), rule.replace ?? "");
+            out = out.replace(new RegExp(rule.find, mixFilterFlags(rule)), rule.replace ?? "");
         } catch {
             // 正则写错：这条作废，其余照跑
         }
@@ -49,6 +55,8 @@ export type MixProseSegment = {
     text: string;
     /** 对白/心声里嵌了 ~强调~ 时的子段序列（不含对白引号）；没嵌套则缺省 */
     inner?: MixProseInner[];
+    /** 对白专用：「」前面紧挨着字（不是标点、不在行首），比如 我「你」——是句中引用，不是一句台词 */
+    inline?: boolean;
 };
 
 export type MixProseParagraph =
@@ -57,7 +65,18 @@ export type MixProseParagraph =
     /** HTML 片段（模型直接写的标签，或 ```html 代码块）：沙盒框就地渲染 */
     | { type: "html"; html: string }
     /** 其他代码块：等宽显示，lang 是 ``` 后面写的语言名（可空） */
-    | { type: "code"; lang: string; code: string };
+    | { type: "code"; lang: string; code: string }
+    /** 写在正文中间的状态栏 / 小剧场的落点（界面在正文里插的记号，见 mixInsertMark）：渲染时就地画那一块 */
+    | { type: "insert"; index: number };
+
+/**
+ * 正文中间插块的记号：独占一行，私用区字符包着序号，模型写不出来、滤网也碰不到。
+ * 界面把它插进正文再交给渲染，解析到这一行就画第 index 块。
+ */
+export function mixInsertMark(index: number): string {
+    return `\uE000${index}\uE001`;
+}
+const INSERT_MARK_RE = /^\uE000(\d+)\uE001$/;
 
 export type MixProseParseOptions = {
     /** 流式过程中：没闭合的 HTML/代码块先按原文显示，闭合了再渲染，免得半截 HTML 闪来闪去 */
@@ -161,6 +180,79 @@ export function extractMixBlocks(rawInput: string): {
     return { text, ticketRaw: tickets[0]?.raw, encoreRaw: encores[0]?.raw, tickets, encores };
 }
 
+/** 原文里的一块：起点、终点（闭合标签之后，都是原文里的下标）与壳内原文 */
+type MixBlockSpan = { start: number; end: number; inner: string };
+
+/** 同 pullFamily 的配对，但剥掉的地方换成等长空白，下标留在原文坐标上 */
+function spanFamily(text: string, tags: TagFamily): { text: string; spans: MixBlockSpan[] } {
+    const spans: MixBlockSpan[] = [];
+    for (;;) {
+        const close = lastMatch(tags.close, text);
+        if (!close) break;
+        const open = lastMatch(tags.open, text.slice(0, close.index));
+        if (!open) break;
+        const end = close.index + close[0].length;
+        const inner = text.slice(open.index + open[0].length, close.index).trim();
+        if (inner) spans.push({ start: open.index, end, inner });
+        text = text.slice(0, open.index) + " ".repeat(end - open.index) + text.slice(end);
+    }
+    return { text, spans };
+}
+
+/**
+ * 一块在这一轮里的位置：在正文前还是正文后，order 是它在原文里的先后。
+ * next：块写在正文中间时，紧跟在它后面的那段正文的开头（一行之内、最多 24 字）——
+ * 界面拿它去正文里找落点，把块就地画在那儿；块在正文末尾就没有。
+ */
+export type MixBlockPlace = { before: boolean; order: number; next?: string };
+
+/**
+ * 按模型的原文给存下来的块定位，界面照输出顺序摆：写在正文前的画在正文前，
+ * 写在正文后的画在正文后，同一侧的几块按原文先后。
+ * 返回值与传入的 tickets / encores 一一对应；对不上的（老数据没存原文、
+ * 机括改过块内容）给 undefined，调用方退回默认摆法（状态栏在前、小剧场在后）。
+ */
+export function placeMixBlocks(
+    raw: string | undefined,
+    tickets: { raw: string }[],
+    encores: { raw: string }[],
+): { tickets: (MixBlockPlace | undefined)[]; encores: (MixBlockPlace | undefined)[] } {
+    const none = { tickets: tickets.map(() => undefined), encores: encores.map(() => undefined) };
+    if (!raw) return none;
+    // 剥的顺序与 extractMixBlocks 一致：先小剧场、再状态栏、最后兜没闭合的那半块
+    const encoreSpans = spanFamily(raw, ENCORE_TAGS);
+    const ticketSpans = spanFamily(encoreSpans.text, TICKET_TAGS);
+    let rest = ticketSpans.text;
+    const tSpans = ticketSpans.spans;
+    const eSpans = encoreSpans.spans;
+    const tOpen = lastMatch(TICKET_TAGS.openLine, rest);
+    const eOpen = lastMatch(ENCORE_TAGS.openLine, rest);
+    const pick = tOpen && eOpen ? (tOpen.index > eOpen.index ? "t" : "e") : tOpen ? "t" : eOpen ? "e" : null;
+    if (pick) {
+        const m = (pick === "t" ? tOpen : eOpen) as RegExpExecArray;
+        const inner = rest.slice(m.index + m[0].length).trim();
+        if (inner) {
+            (pick === "t" ? tSpans : eSpans).push({ start: m.index, end: rest.length, inner });
+            rest = rest.slice(0, m.index);
+        }
+    }
+    const firstProse = rest.search(/\S/);
+    const match = (blocks: { raw: string }[], spans: MixBlockSpan[]) => {
+        const used = new Set<MixBlockSpan>();
+        return blocks.map((block) => {
+            const want = block.raw.trim();
+            const span = spans.find((s) => !used.has(s) && s.inner === want);
+            if (!span) return undefined;
+            used.add(span);
+            const before = firstProse < 0 || span.start < firstProse;
+            // 正文中间的块：记下紧跟其后的正文开头（中间夹着的别的块已经换成空白，自然跳过）
+            const next = before ? "" : rest.slice(span.end).trimStart().split("\n")[0].slice(0, 24).trimEnd();
+            return next ? { before, order: span.start, next } : { before, order: span.start };
+        });
+    };
+    return { tickets: match(tickets, tSpans), encores: match(encores, eSpans) };
+}
+
 /** 兼容旧调用：只关心状态栏 */
 export function extractMixTicket(raw: string): { text: string; ticketRaw?: string } {
     const result = extractMixBlocks(raw);
@@ -174,6 +266,8 @@ export function extractMixTicket(raw: string): { text: string; ticketRaw?: strin
 // 对白/心声先整段匹配，强调再进去嵌套解析
 const INLINE_RE = /「([^」]*)」|[“"]([^”"\n]{1,200})[”"]|\*([^*\n]+)\*|[~～]([^~～\n]+)[~～]/g;
 const ACCENT_RE = /[~～]([^~～\n]+)[~～]/g;
+/** 句中引用：引号前面（跳过空格）最后一个是字母、汉字或数字 */
+const QUOTE_AFTER_WORD_RE = /[\p{L}\p{N}]\s*$/u;
 
 /** 把一段文字按 ~强调~ 拆成子段；没有强调返回 undefined（走整段渲染的旧路） */
 function parseAccentRuns(text: string): MixProseInner[] | undefined {
@@ -201,7 +295,10 @@ function parseInline(line: string): MixProseSegment[] {
         }
         // 「」与双引号都是对白，一律按「」渲染，看不出模型当时掉没掉格式
         const said = match[1] ?? match[2];
-        if (said !== undefined) segments.push({ type: "dialogue", text: `「${said}」`, inner: parseAccentRuns(said) });
+        if (said !== undefined) {
+            const inline = QUOTE_AFTER_WORD_RE.test(line.slice(0, match.index)) || undefined;
+            segments.push({ type: "dialogue", text: `「${said}」`, inner: parseAccentRuns(said), inline });
+        }
         else if (match[3] !== undefined) segments.push({ type: "thought", text: match[3], inner: parseAccentRuns(match[3]) });
         else segments.push({ type: "accent", text: match[4] });
         cursor = match.index + match[0].length;
@@ -239,6 +336,11 @@ type OpenBlock =
 function pushTextLine(paragraphs: MixProseParagraph[], rawLine: string): void {
     const line = rawLine.trim();
     if (!line) return;
+    const insert = line.match(INSERT_MARK_RE);
+    if (insert) {
+        paragraphs.push({ type: "insert", index: Number(insert[1]) });
+        return;
+    }
     const scene = line.match(/^【(.+)】$/);
     if (scene) {
         paragraphs.push({ type: "scene", text: scene[1].trim() });

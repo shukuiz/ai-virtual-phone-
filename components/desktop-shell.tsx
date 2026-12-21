@@ -6,6 +6,7 @@ import { updateStatusBarTone } from "@/lib/bg-tone";
 import { startDiaryEntryTimerService, stopDiaryEntryTimerService } from "@/lib/diary-entry-timer-service";
 import { startDiaryReplyService, stopDiaryReplyService } from "@/lib/diary-reply-service";
 import { startCalendarChatService, stopCalendarChatService } from "@/lib/calendar-chat-service";
+import { startUserThoughtService, stopUserThoughtService } from "@/lib/user-thought-service";
 import { startFollowUpService, stopFollowUpService } from "@/lib/follow-up-service";
 import { startMomentsService, stopMomentsService } from "@/lib/moments-engine";
 import { bgTimerCleanup } from "@/lib/bg-timer";
@@ -83,6 +84,7 @@ import {
   CUSTOM_APP_PLACE_DESKTOP_EVENT,
   loadCustomAppIconStyles,
   loadInstalledCustomApps,
+  uninstallCustomAppAsync,
   type CustomAppIconStyle,
 } from "@/lib/custom-app-storage";
 import {
@@ -130,11 +132,18 @@ import {
   writeDesktopFolders,
   DOCK_LAYOUT_STORAGE_KEY,
   DOCK_MAX,
+  UNREMOVABLE_DESKTOP_ICON_IDS,
+  loadHiddenDesktopIcons,
+  writeHiddenDesktopIcons,
+  loadDesktopLiquidGlass,
+  writeDesktopLiquidGlass,
   type DesktopFolderMap,
   type DesktopIconLayout,
   type DesktopPageKey,
 } from "@/lib/desktop-layout-storage";
 import { WidgetRenderer } from "@/components/widgets/widget-renderer";
+import { Toggle } from "@/components/ui/form";
+import { installDesktopGlass } from "@/lib/desktop-liquid-glass";
 import type { DIYWidgetTemplate } from "@/lib/widget-types";
 import { DebugPromptPanel } from "@/components/debug-prompt-panel";
 import { QuickActionFloat } from "@/components/quick-action-float";
@@ -546,8 +555,10 @@ function normalizeLayout(raw: unknown, widgets: WidgetInstance[], dockIds: Set<D
   }
   const allDefaults = [...PAGE_1_DEFAULT, ...PAGE_2_DEFAULT, ...PAGE_3_DEFAULT, ...DOCK_DEFAULT];
 
+  // 编辑态里点 × 从桌面移除的不补（设置除外，loadHiddenDesktopIcons 里就排除了）
+  const hiddenIds = loadHiddenDesktopIcons();
   for (const id of allDefaults) {
-    if (allPlaced.has(id) || dockIds.has(id)) continue;
+    if (allPlaced.has(id) || dockIds.has(id) || hiddenIds.has(id)) continue;
     const primaryPage = PAGE_1_DEFAULT.includes(id) ? 1 : PAGE_2_DEFAULT.includes(id) ? 2 : PAGE_3_DEFAULT.includes(id) ? 3 : 1;
     // placeIconOnAvailablePage 页满会顺延到下一页乃至新开一页——
     // 曾经这里只在现有页里找空格，页面被图标和组件占满时就静默放弃，
@@ -1087,6 +1098,11 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   const [mergeTargetId, setMergeTargetId] = useState<string | null>(null);
   const [desktopReady, setDesktopReady] = useState(false);
   const [glassPaintPass, setGlassPaintPass] = useState(0);
+  // 液态玻璃单独打开的：icon:<id> / widget:<id> / dock
+  const [liquidGlass, setLiquidGlass] = useState<Set<string>>(() => new Set());
+  // 编辑态里点一下图标 / 组件 / Dock 弹出的小菜单（贴着它，left/top 是 .phone-shell 里的坐标）
+  const [glassMenu, setGlassMenu] = useState<{ key: string; label: string; left: number; top: number; arrowX: number; below: boolean } | null>(null);
+  const [glassUnavailable, setGlassUnavailable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [activeApp, setActiveApp] = useState<DesktopIconId | null>(null);
   const [customApps, setCustomApps] = useState<InstalledCustomApp[]>([]);
@@ -1280,7 +1296,9 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     return [...WIDGET_CATALOG, ...diyEntries];
   }, [diyTemplates]);
 
-  const [widgetPickerTab, setWidgetPickerTab] = useState<"standard" | "freestyle">("standard");
+  const [widgetPickerTab, setWidgetPickerTab] = useState<"standard" | "freestyle" | "apps">("standard");
+  // 编辑态点了图标右上角的 ×：等确认（自定义 app 还能选卸载）
+  const [removeIconTarget, setRemoveIconTarget] = useState<DesktopIconId | null>(null);
   const [showDesktopCustomizer, setShowDesktopCustomizer] = useState(false);
   const pageKeys = useMemo(() => getDesktopPageKeysForState(layout, widgets), [layout, widgets]);
   const pageCount = pageKeys.length;
@@ -1423,6 +1441,10 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     mergeTargetPage: DesktopPageKey | null;
   } | null>(null);
   const editTapRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  // 编辑态里按下图标/组件的那根手指：松开时没拖起来就算「点一下」（长按进编辑态那一下不算）
+  const itemTapRef = useRef<number | null>(null);
+  // 编辑态里按在 Dock 空白处
+  const dockTapRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   // Refs to latest state for use in stable callbacks
   const currentPageIndexRef = useRef(currentPageIndex);
   currentPageIndexRef.current = currentPageIndex;
@@ -1564,6 +1586,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       setSavedTheme(stored);
       setDraftTheme(stored);
       setCustomApps(loadInstalledCustomApps());
+      setLiquidGlass(loadDesktopLiquidGlass());
 
       // Reload widgets + layout after hydration
       const hydratedWidgets = loadWidgets();
@@ -1950,6 +1973,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       startDiaryEntryTimerService();
       startDiaryReplyService();
       startCalendarChatService();
+      startUserThoughtService();
       const stopWeixinCloudRealtimeSync = startWeixinCloudRealtimeSync();
       servicesStarted = true;
       cleanupWeixinCloudRealtimeSync = stopWeixinCloudRealtimeSync;
@@ -1970,6 +1994,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
         stopDiaryEntryTimerService();
         stopDiaryReplyService();
         stopCalendarChatService();
+        stopUserThoughtService();
       }
       bgTimerCleanup();
     };
@@ -2279,6 +2304,18 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     };
   }, [desktopReady, iconEffect, widgetEffect, wallpaperDataUrl, dockSkinUrl]);
 
+  // 液态玻璃：有任何一个打开了才装（WebGL 画布全桌面共用一块）
+  const hasLiquidGlass = liquidGlass.size > 0;
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!hasLiquidGlass || !shell) return;
+    const glass = installDesktopGlass(shell, { onStatus: ok => setGlassUnavailable(!ok) });
+    return () => {
+      glass.destroy();
+      setGlassUnavailable(false);
+    };
+  }, [hasLiquidGlass]);
+
 
 
   // Enforce layout rules when icon layout changes (keeps old bad data from breaking grid).
@@ -2371,6 +2408,165 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   }, [getCustomAppForIcon]);
 
   const activeIcon = activeApp ? getDesktopIconMeta(activeApp) : null;
+
+  /** 编辑态点 × 确认后：图标从桌面页面 / dock 上拿掉，记进「已移除」。app 本体和数据都不动 */
+  const removeIconFromDesktop = (iconId: DesktopIconId) => {
+    if (UNREMOVABLE_DESKTOP_ICON_IDS.has(iconId)) return;
+    const hiddenIds = loadHiddenDesktopIcons();
+    hiddenIds.add(iconId);
+    writeHiddenDesktopIcons(hiddenIds);
+    if (dockRef.current.includes(iconId)) {
+      const nextDock = dockRef.current.filter(id => id !== iconId);
+      dockRef.current = nextDock;
+      setDock(nextDock);
+      writeDockLayout(nextDock);
+    }
+    const widgetsNow = widgetsRef.current;
+    const next = cloneDesktopLayout(layoutRef.current, widgetsNow);
+    for (const pageKey of getDesktopPageKeysForState(next, widgetsNow)) {
+      next[pageKey] = (next[pageKey] ?? []).filter(icon => icon.id !== iconId);
+    }
+    const trimmed = trimEmptyTrailingPages(next, widgetsNow);
+    layoutRef.current = trimmed;
+    setLayout(trimmed);
+    kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(trimmed));
+  };
+
+  /** 自定义 app 在桌面上直接卸载（和应用市场里的卸载是同一个） */
+  const uninstallFromDesktop = async (app: InstalledCustomApp, deleteData: boolean) => {
+    setRemoveIconTarget(null);
+    try {
+      await uninstallCustomAppAsync(app.id, { deleteData });
+      const hiddenIds = loadHiddenDesktopIcons();
+      if (hiddenIds.delete(toCustomAppIconId(app.id))) writeHiddenDesktopIcons(hiddenIds);
+      setNotice(deleteData ? `已卸载「${app.name}」并删除数据` : `已卸载「${app.name}」`);
+    } catch (err) {
+      setNotice(`卸载失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  /** 「添加 → 应用」里点一个：放回当前页（满了顺延到后面的页），不再算「已移除」 */
+  const addIconBackToDesktop = (iconId: DesktopIconId) => {
+    const hiddenIds = loadHiddenDesktopIcons();
+    if (hiddenIds.delete(iconId)) writeHiddenDesktopIcons(hiddenIds);
+    const widgetsNow = widgetsRef.current;
+    const next = cloneDesktopLayout(layoutRef.current, widgetsNow);
+    const startPage = getDesktopPageNumber(pageKeys[boundedCurrentPageIndex] ?? "page1") || 1;
+    placeIconOnAvailablePage(next, widgetsNow, { id: iconId, row: 1, col: 1 }, startPage);
+    layoutRef.current = next;
+    setLayout(next);
+    kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(next));
+    const nextKeys = getDesktopPageKeysForState(next, widgetsNow);
+    const placedIndex = nextKeys.findIndex(key => (next[key] ?? []).some(icon => icon.id === iconId));
+    if (placedIndex >= 0) setCurrentPageIndex(placedIndex);
+    setShowWidgetPicker(false);
+  };
+
+  /** 能加回桌面的：默认的内置应用和装了的自定义 app 里，页面、dock、文件夹哪儿都没有的 */
+  const getMissingDesktopApps = (): DesktopIconId[] => {
+    const placed = new Set<DesktopIconId>([
+      ...getDesktopIconLayoutItems(layout).map(icon => icon.id),
+      ...dock,
+      ...Object.values(folders).flatMap(folder => folder.icons),
+    ]);
+    const candidates = Array.from(new Set<DesktopIconId>([
+      ...PAGE_1_DEFAULT, ...PAGE_2_DEFAULT, ...PAGE_3_DEFAULT, ...DOCK_DEFAULT,
+      ...customApps.map(app => toCustomAppIconId(app.id)),
+    ]));
+    return candidates.filter(id => !placed.has(id) && Boolean(getDesktopIconMeta(id)));
+  };
+
+  /** 「添加 → 应用」列表里的图标：和桌面上画法一样（皮肤 / 自定义图标优先） */
+  const renderPickerAppIcon = (iconId: DesktopIconId) => {
+    const meta = getDesktopIconMeta(iconId);
+    if (!meta) return null;
+    const skinId = activeIconSkins[iconId];
+    const skinUrl = skinId ? themeAssets[skinId] ?? null : null;
+    const customUrl = meta.customApp && customAppIconStyles[meta.customApp.id] !== "global"
+      ? meta.customApp.iconDataUrl ?? null
+      : null;
+    const imageUrl = skinUrl || customUrl;
+    return (
+      <span
+        className={imageUrl ? "icon-glyph-box icon-glyph-box-skin" : "icon-glyph-box"}
+        style={imageUrl ? undefined : { "--icon-tone": meta.tone } as CSSProperties}
+        aria-hidden
+      >
+        {imageUrl ? (
+          <span className="icon-skin-layer" style={{ backgroundImage: `url("${imageUrl}")` }} />
+        ) : meta.customApp ? (
+          <CustomAppGlyph seed={meta.customApp.name} className="icon-glyph" />
+        ) : (
+          <IconGlyph id={meta.id as IconId} className={meta.id === "music" ? "icon-glyph icon-glyph-music" : "icon-glyph"} />
+        )}
+      </span>
+    );
+  };
+
+  /** 编辑态图标右上角的 ×（设置没有）。放在按钮里但不触发拖拽 */
+  /** 编辑态小菜单：贴着 anchor 弹出，上面放得下（避开顶上的「添加/装扮/完成」）就放上面 */
+  function openGlassMenu(key: string, label: string, anchor: HTMLElement, pointX?: number) {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const sr = shell.getBoundingClientRect();
+    const k = sr.width / (shell.offsetWidth || sr.width) || 1;
+    const r = anchor.getBoundingClientRect();
+    const menuW = 212;
+    const cx = ((pointX ?? r.left + r.width / 2) - sr.left) / k;
+    const top = (r.top - sr.top) / k;
+    const bottom = (r.bottom - sr.top) / k;
+    const left = Math.max(12, Math.min(shell.clientWidth - 12 - menuW, cx - menuW / 2));
+    const below = top < 200;
+    setGlassMenu({ key, label, left, top: below ? bottom + 10 : top - 10, arrowX: Math.max(18, Math.min(menuW - 18, cx - left)), below });
+  }
+
+  function openGlassMenuForItem(itemType: "icon" | "widget", itemId: string, element: HTMLElement) {
+    if (itemType === "widget") {
+      const widget = widgetsRef.current.find(w => w.id === itemId);
+      const label = widget
+        ? WIDGET_CATALOG.find(entry => entry.type === widget.type)?.name || loadDIYTemplates().find(t => t.id === widget.type)?.name || "组件"
+        : "组件";
+      openGlassMenu(`widget:${itemId}`, label, element);
+      return;
+    }
+    const folder = foldersRef.current[itemId];
+    const label = folder ? folder.name : getDesktopIconMeta(itemId as DesktopIconId)?.label ?? "";
+    openGlassMenu(`icon:${itemId}`, label, element.querySelector<HTMLElement>(".icon-glyph-box") ?? element);
+  }
+
+  function setLiquidGlassFor(key: string, on: boolean) {
+    const next = new Set(liquidGlass);
+    if (on) next.add(key);
+    else next.delete(key);
+    setLiquidGlass(next);
+    writeDesktopLiquidGlass(next);
+  }
+
+  const renderRemoveIconButton = (iconId: DesktopIconId, label: string) => {
+    if (UNREMOVABLE_DESKTOP_ICON_IDS.has(iconId)) return null;
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        className="desktop-icon-remove"
+        aria-label={`移除${label}`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          setRemoveIconTarget(iconId);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          e.stopPropagation();
+          setRemoveIconTarget(iconId);
+        }}
+      >
+        ×
+      </span>
+    );
+  };
 
   // 文件夹 tile 里的迷你图标：皮肤/自定义图标优先，否则画小号 glyph。
   // 底板样式全靠 CSS 变量，跟随图标材质调节。
@@ -2526,6 +2722,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
   const handleInstallCustomAppToDesktop = useCallback((app: InstalledCustomApp) => {
     const iconId = toCustomAppIconId(app.id);
+    const hiddenIds = loadHiddenDesktopIcons();
+    if (hiddenIds.delete(iconId)) writeHiddenDesktopIcons(hiddenIds);
     setCustomApps(loadInstalledCustomApps());
     let placedPageNumber: number | null = null;
     setLayout(prev => {
@@ -2776,6 +2974,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
   function exitEditMode() {
     setEditMode(false);
+    setGlassMenu(null);
     setShowDesktopCustomizer(false);
     setShowWidgetPicker(false);
     setShowWidgetPicker(false);
@@ -3603,6 +3802,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       // Start drag immediately in edit mode
       e.stopPropagation();
       e.preventDefault();
+      itemTapRef.current = e.pointerId;
       startDragPending(e.pointerId, e.clientX, e.clientY, itemType, itemId, page, el);
       return;
     }
@@ -4025,10 +4225,27 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     // Pointer is up → never keep the transition suppressed, whatever branch we take.
     swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
 
+    // ── 编辑态：点 Dock 空白处 → Dock 的小菜单 ──
+    const dockTap = dockTapRef.current;
+    if (dockTap && dockTap.pointerId === e.pointerId) {
+      dockTapRef.current = null;
+      const dockEl = dockElRef.current;
+      if (e.type === "pointerup" && dockEl && Math.hypot(e.clientX - dockTap.x, e.clientY - dockTap.y) < 10) {
+        openGlassMenu("dock", "Dock", dockEl, e.clientX);
+        return;
+      }
+    }
+
     // ── Edit mode drag end ──
     const drag = editDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {
+      // 编辑态里点一下（没拖起来）：在它旁边弹出小菜单
+      const tapped = itemTapRef.current === e.pointerId && e.type === "pointerup" && drag.pending && !drag.active
+        ? { itemType: drag.itemType, itemId: drag.itemId, element: drag.element }
+        : null;
+      itemTapRef.current = null;
       commitDrop();
+      if (tapped) openGlassMenuForItem(tapped.itemType, tapped.itemId, tapped.element);
       return;
     }
 
@@ -4736,9 +4953,16 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                                 <div
                                   key={widget.id}
                                   className={wDragging ? "widget-drag-wrap dragging" : "widget-drag-wrap"}
+                                  data-menu-open={editMode && glassMenu?.key === `widget:${widget.id}` ? "" : undefined}
                                   onPointerDownCapture={(e) => handleItemPointerDown(e, "widget", widget.id, pageKey)}
+                                  // 编辑态里点组件是弹小菜单，不触发组件自己的点击（换照片、改文字之类）
+                                  onClickCapture={editMode ? (e) => {
+                                    if ((e.target as Element).closest(".widget-delete-btn")) return;
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                  } : undefined}
                                 >
-                                  <WidgetRenderer widget={widget} onConfigChange={handleWidgetConfigChange} />
+                                  <WidgetRenderer widget={widget} onConfigChange={handleWidgetConfigChange} liquidGlass={liquidGlass.has(`widget:${widget.id}`)} />
                                   {editMode && !wDragging && (
                                     <button
                                       type="button"
@@ -4809,10 +5033,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                                     data-flip-id={`icon:${iconId}`}
                                     className={itemClass}
                                     style={{ gridRow: pos.row, gridColumn: pos.col }}
+                                    data-menu-open={editMode && glassMenu?.key === `icon:${iconId}` ? "" : undefined}
                                     onClick={() => { if (!editMode) { setFolderPageIndex(0); setOpenFolderId(iconId); } }}
                                     onPointerDown={(e) => handleItemPointerDown(e, "icon", iconId, pageKey)}
                                   >
-                                    <span className="icon-glyph-box folder-glyph-box" aria-hidden>
+                                    <span className="icon-glyph-box folder-glyph-box" data-lg={liquidGlass.has(`icon:${iconId}`) ? "" : undefined} aria-hidden>
                                       <span className="folder-mini-grid">
                                         {folder.icons.slice(0, 4).map(memberId => renderFolderMini(memberId))}
                                       </span>
@@ -4844,12 +5069,14 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                                   data-flip-id={`icon:${iconId}`}
                                   className={itemClass}
                                   style={{ gridRow: pos.row, gridColumn: pos.col }}
+                                  data-menu-open={editMode && glassMenu?.key === `icon:${iconId}` ? "" : undefined}
                                   onClick={() => { if (!editMode) openApp(iconId); }}
                                   onPointerDown={(e) => handleItemPointerDown(e, "icon", iconId, pageKey)}
                                 >
                                   <span
                                     className={hasImageIcon ? "icon-glyph-box icon-glyph-box-skin" : "icon-glyph-box"}
                                     style={hasImageIcon ? undefined : { "--icon-tone": icon.tone } as React.CSSProperties}
+                                    data-lg={liquidGlass.has(`icon:${iconId}`) ? "" : undefined}
                                     aria-hidden
                                   >
                                     {iconImageUrl ? (
@@ -4881,6 +5108,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                                     ) : null}
                                   </span>
                                   <span className="icon-label">{icon.label}</span>
+                                  {editMode && !isDragging ? renderRemoveIconButton(iconId, icon.label) : null}
                                 </button>
                               );
                             })}
@@ -4956,7 +5184,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   ref={dockElRef}
                   className={editMode ? "dock edit-mode" : "dock"}
                   {...(dockSkinUrl ? { "data-skinned": "" } : {})}
+                  data-lg={liquidGlass.has("dock") ? "" : undefined}
                   style={{ "--dock-count": Math.max(1, dock.length) } as CSSProperties}
+                  onPointerDown={(e) => {
+                    if (!editMode || (e.target as Element).closest(".dock-item")) return;
+                    dockTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+                  }}
                   onPointerMove={handleSwipeMove}
                   onPointerUp={handleSwipeEnd}
                   onPointerCancel={handleSwipeEnd}
@@ -4983,6 +5216,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                         type="button"
                         data-flip-id={`icon:${iconId}`}
                         className={isDragging ? "dock-item dragging" : "dock-item"}
+                        data-menu-open={editMode && glassMenu?.key === `icon:${iconId}` ? "" : undefined}
                         onClick={() => { if (!editMode) openApp(iconId); }}
                         onPointerDown={(e) => handleItemPointerDown(e, "icon", iconId, DOCK_PAGE_KEY)}
                       >
@@ -4993,6 +5227,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                               : "icon-glyph-box dock-glyph-box"
                           }
                           style={hasImageIcon ? undefined : { "--icon-tone": icon.tone } as React.CSSProperties}
+                          data-lg={liquidGlass.has(`icon:${iconId}`) ? "" : undefined}
                           aria-hidden
                         >
                           {iconImageUrl ? (
@@ -5016,10 +5251,40 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                           )}
                         </span>
                         <span className="icon-label">{icon.label}</span>
+                        {editMode && !isDragging ? renderRemoveIconButton(iconId, icon.label) : null}
                       </button>
                     );
                   })}
                 </footer>
+              ) : null}
+              {editMode && glassMenu && !activeApp ? (
+                <>
+                  {/* 点菜单外面只收起菜单，不退出编辑态、不点到别的 */}
+                  <div
+                    className="desktop-glass-menu-backdrop"
+                    onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); setGlassMenu(null); }}
+                  />
+                  <div
+                    className={glassMenu.below ? "desktop-glass-menu below" : "desktop-glass-menu"}
+                    role="dialog"
+                    aria-label={glassMenu.label || "设置"}
+                    style={{ left: glassMenu.left, top: glassMenu.top, "--arrow-x": `${glassMenu.arrowX}px` } as CSSProperties}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    {glassMenu.label ? <div className="desktop-glass-menu-title">{glassMenu.label}</div> : null}
+                    <div className="desktop-glass-menu-row">
+                      <span>液态玻璃</span>
+                      <Toggle
+                        checked={liquidGlass.has(glassMenu.key)}
+                        onChange={on => setLiquidGlassFor(glassMenu.key, on)}
+                        ariaLabel="液态玻璃"
+                      />
+                    </div>
+                    {glassUnavailable && liquidGlass.has(glassMenu.key) ? (
+                      <div className="desktop-glass-menu-note">壁纸读不到，暂时画不出玻璃</div>
+                    ) : null}
+                  </div>
+                </>
               ) : null}
               <DebugPromptPanel />
               <QuickActionFloat />
@@ -5041,10 +5306,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                     {[
                       { id: "standard", label: "全局套件" },
                       { id: "freestyle", label: "自由艺术" },
+                      { id: "apps", label: "应用" },
                     ].map(tab => (
                       <button
                         key={tab.id}
-                        onClick={() => setWidgetPickerTab(tab.id as "standard" | "freestyle")}
+                        onClick={() => setWidgetPickerTab(tab.id as "standard" | "freestyle" | "apps")}
                         className={`flex-1 flex justify-center py-1.5 rounded-full text-[calc(13px*var(--app-text-scale,1))] font-medium transition-colors ${widgetPickerTab === tab.id ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600'}`}
                       >
                         {tab.label}
@@ -5125,9 +5391,82 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                       </div>
                     );
                   })}
+                    {/* 从桌面移除过的应用（和没摆出来的自定义 app），点一下放回当前页 */}
+                    {widgetPickerTab === "apps" && (() => {
+                      const missing = getMissingDesktopApps();
+                      if (missing.length === 0) {
+                        return <div className="desktop-picker-apps-empty">桌面上已经有全部应用了。在编辑状态点图标右上角的 × 可以把它从桌面移除，之后在这里加回来。</div>;
+                      }
+                      return (
+                        <div className="desktop-picker-apps">
+                          {missing.map(iconId => {
+                            const meta = getDesktopIconMeta(iconId);
+                            if (!meta) return null;
+                            return (
+                              <button
+                                key={iconId}
+                                type="button"
+                                className="desktop-picker-app"
+                                aria-label={`把${meta.label}加回桌面`}
+                                onClick={() => addIconBackToDesktop(iconId)}
+                              >
+                                {renderPickerAppIcon(iconId)}
+                                <span className="desktop-picker-app-label">{meta.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               )}
+              {/* 编辑态点了图标的 ×：内置应用只能从桌面移除；自定义 app 还能直接卸载 */}
+              {removeIconTarget && (() => {
+                const meta = getDesktopIconMeta(removeIconTarget);
+                if (!meta) return null;
+                const customApp = meta.customApp;
+                const close = () => setRemoveIconTarget(null);
+                return (
+                  <div className="modal-overlay" data-ui="modal" onClick={close}>
+                    <div className="modal-dialog" data-ui="modal-dialog" onClick={(e) => e.stopPropagation()}>
+                      <div className="modal-header" data-ui="modal-header">
+                        <h3 className="modal-title">移除「{meta.label}」？</h3>
+                      </div>
+                      <div className="modal-body" data-ui="modal-body">
+                        <p>
+                          {customApp
+                            ? "从桌面移除只是拿掉图标，App 和数据都还在，之后可以在「添加 → 应用」里加回来；卸载会把这个 App 删掉。"
+                            : "只是从桌面拿掉图标，App 和里面的数据都还在。之后可以在「添加 → 应用」里加回来。"}
+                        </p>
+                      </div>
+                      <div className="modal-footer desktop-remove-actions" data-ui="modal-footer">
+                        <button
+                          type="button"
+                          className="ui-btn ui-btn-primary"
+                          onClick={() => {
+                            removeIconFromDesktop(removeIconTarget);
+                            close();
+                          }}
+                        >
+                          从桌面移除
+                        </button>
+                        {customApp ? (
+                          <>
+                            <button type="button" className="ui-btn ui-btn-outline" onClick={() => void uninstallFromDesktop(customApp, false)}>
+                              卸载并保留数据
+                            </button>
+                            <button type="button" className="ui-btn ui-btn-danger" onClick={() => void uninstallFromDesktop(customApp, true)}>
+                              卸载并删除数据
+                            </button>
+                          </>
+                        ) : null}
+                        <button type="button" className="ui-btn ui-btn-ghost" onClick={close}>取消</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               {showDesktopCustomizer && (
                 <DesktopCustomizer
                   draft={draftTheme}

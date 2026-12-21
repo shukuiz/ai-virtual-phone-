@@ -11,6 +11,7 @@ import {
     Code2,
     Languages,
     Layers,
+    Martini,
     Mic,
     RotateCcw,
     User,
@@ -61,8 +62,10 @@ import {
 import { hydrateKvDb } from "@/lib/kv-db";
 import { loadWorldBookFolders, loadWorldBookRootOrder, type WorldBookFolder } from "@/lib/worldbook-folders";
 import { loadApiConfigFolders, loadApiConfigRootOrder, type ApiConfigFolder } from "@/lib/api-config-folders";
+import { loadUserIdentityFolders, type UserIdentityFolder } from "@/lib/user-identity-folders";
 import { BindingSheetFolderOptions } from "./folder-picker-options";
 import type { UserIdentity } from "@/components/settings/user-identity";
+import { userIdentityLabelParts } from "@/lib/user-identity-label";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 
@@ -70,7 +73,7 @@ type Level = "global" | "character" | "app";
 type SingleBindingField = "apiConfigId" | "voiceConfigId" | "presetId" | "userIdentityId";
 type MultiBindingField = "worldBookIds" | "regexIds";
 type BindingField = SingleBindingField | MultiBindingField;
-type AuxBindingField = "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId";
+type AuxBindingField = "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId" | "mixologyApiConfigId";
 
 const BINDING_FIELD_VISUALS: Record<BindingField, { icon: LucideIcon; color: string }> = {
     apiConfigId: { icon: Code2, color: BINDING_ACCENTS.api },
@@ -87,6 +90,7 @@ const AUX_FIELD_VISUALS: Record<AuxBindingField, { icon: LucideIcon; color: stri
     mascotApiConfigId: { icon: Code2, color: BINDING_ACCENTS.api },
     reasoningTranslateApiConfigId: { icon: Languages, color: BINDING_ACCENTS.voice },
     qaApiConfigId: { icon: Wrench, color: BINDING_ACCENTS.api },
+    mixologyApiConfigId: { icon: Martini, color: BINDING_ACCENTS.preset },
 };
 
 const APP_OVERRIDE_COLORS = CONTENT_APP_ACCENTS;
@@ -117,6 +121,7 @@ export function BindingManager() {
     const [worldBooks, setWorldBooks] = useState<WorldBookConfig[]>([]);
     const [worldBookFolders, setWorldBookFolders] = useState<WorldBookFolder[]>([]);
     const [apiConfigFolders, setApiConfigFolders] = useState<ApiConfigFolder[]>([]);
+    const [identityFolders, setIdentityFolders] = useState<UserIdentityFolder[]>([]);
     // 选 API / 世界书时点进了哪个文件夹（null = 最外层）
     const [pickerFolderId, setPickerFolderId] = useState<string | null>(null);
     const [regexes, setRegexes] = useState<RegexConfig[]>([]);
@@ -141,6 +146,7 @@ export function BindingManager() {
         setWorldBookFolders(loadWorldBookFolders());
         setRegexes(loadRegexes());
         setIdentities(loadUserIdentities());
+        setIdentityFolders(loadUserIdentityFolders());
     };
 
     useEffect(() => {
@@ -196,6 +202,13 @@ export function BindingManager() {
             if (s.apiConfigId && !validSets.api.has(s.apiConfigId)) { s.apiConfigId = undefined; changed = true; }
             if (s.voiceConfigId && !validSets.voice.has(s.voiceConfigId)) { s.voiceConfigId = undefined; changed = true; }
             if (s.presetId && !validSets.preset.has(s.presetId)) { s.presetId = undefined; changed = true; }
+            if (s.userIdentityIds) {
+                // 多选的身份：删掉的面具拿掉，第一个跟 userIdentityId 对齐，只剩一个就不存这一组
+                const f = s.userIdentityIds.filter(id => validSets.identity.has(id));
+                if (f.length !== s.userIdentityIds.length || f[0] !== s.userIdentityId) changed = true;
+                s.userIdentityIds = f.length > 1 ? f : undefined;
+                if (f.length > 0) s.userIdentityId = f[0];
+            }
             if (s.userIdentityId && !validSets.identity.has(s.userIdentityId)) { s.userIdentityId = undefined; changed = true; }
             if (s.worldBookIds) {
                 const f = s.worldBookIds.filter(id => validSets.wb.has(id));
@@ -252,6 +265,10 @@ export function BindingManager() {
             }
             if (prev.qaApiConfigId && !validSets.api.has(prev.qaApiConfigId)) {
                 next.qaApiConfigId = undefined;
+                dirty = true;
+            }
+            if (prev.mixologyApiConfigId && !validSets.api.has(prev.mixologyApiConfigId)) {
+                next.mixologyApiConfigId = undefined;
                 dirty = true;
             }
             if (dirty) {
@@ -312,6 +329,22 @@ export function BindingManager() {
         persist(setCharacterBinding(config, newBinding));
     };
 
+    /** 一次改好几项（身份多选要同时写 userIdentityId 和 userIdentityIds） */
+    const handleUpdatePatch = (patch: Partial<BindingSlot>) => {
+        if (level === "global") {
+            persist({ ...config, globalDefaults: { ...config.globalDefaults, ...patch } });
+            return;
+        }
+        const binding = getCharacterBinding(config, selectedCharId);
+        if (level === "character") {
+            persist(setCharacterBinding(config, { ...binding, defaults: { ...binding.defaults, ...patch } }));
+        } else if (level === "app" && selectedAppId) {
+            const appSlot = binding.appOverrides[selectedAppId] || {};
+            const newOverrides = { ...binding.appOverrides, [selectedAppId]: { ...appSlot, ...patch } };
+            persist(setCharacterBinding(config, { ...binding, appOverrides: newOverrides }));
+        }
+    };
+
     const resetAppBinding = () => {
         if (!selectedAppId) return;
         const binding = getCharacterBinding(config, selectedCharId);
@@ -334,7 +367,10 @@ export function BindingManager() {
         if (slot.apiConfigId) target.apiConfigId = slot.apiConfigId;
         if (slot.voiceConfigId) target.voiceConfigId = slot.voiceConfigId;
         if (slot.presetId) target.presetId = slot.presetId;
-        if (slot.userIdentityId) target.userIdentityId = slot.userIdentityId;
+        if (slot.userIdentityId) {
+            target.userIdentityId = slot.userIdentityId;
+            target.userIdentityIds = slot.userIdentityIds && slot.userIdentityIds.length > 1 ? [...slot.userIdentityIds] : undefined;
+        }
         if (slot.worldBookIds && slot.worldBookIds.length > 0) target.worldBookIds = [...slot.worldBookIds];
         if (slot.regexIds && slot.regexIds.length > 0) target.regexIds = [...slot.regexIds];
         return target;
@@ -462,6 +498,7 @@ export function BindingManager() {
             case "mascotApiConfigId": return "用于小卷对话与工具调用";
             case "reasoningTranslateApiConfigId": return "用于翻译思考过程（思维链）内容";
             case "qaApiConfigId": return "用于工坊答疑、诊断与内容开发";
+            case "mixologyApiConfigId": return "用于独家特调对局";
         }
     };
 
@@ -472,10 +509,12 @@ export function BindingManager() {
             case "mascotApiConfigId": return "小卷助手 API";
             case "reasoningTranslateApiConfigId": return "思维链翻译 API";
             case "qaApiConfigId": return "工坊 API";
+            case "mixologyApiConfigId": return "独家特调 API";
         }
     };
 
-    const getBindingFieldOptions = (field: BindingField): { id: string; name: string }[] => {
+    /** hint：名字后面浅灰色括号里的那部分（同名人设靠它分） */
+    const getBindingFieldOptions = (field: BindingField): { id: string; name: string; hint?: string | null }[] => {
         switch (field) {
             case "apiConfigId":
                 return apiConfigs.map(c => ({ id: c.id, name: c.name || c.provider }));
@@ -484,7 +523,8 @@ export function BindingManager() {
             case "presetId":
                 return presets.map(p => ({ id: p.id, name: p.name }));
             case "userIdentityId":
-                return identities.map(i => ({ id: i.id, name: i.name }));
+                // 同名的面具带上备注（没备注就带职业/简介）才分得清
+                return identities.map(i => ({ id: i.id, ...userIdentityLabelParts(i, identities) }));
             case "worldBookIds":
                 return worldBooks.map(w => ({ id: w.id, name: w.name }));
             case "regexIds":
@@ -492,8 +532,21 @@ export function BindingManager() {
         }
     };
 
+    /** 这一层绑的身份（按顺序）；没多选时就是那一个 */
+    const slotIdentityIds = (slot: BindingSlot): string[] => (
+        slot.userIdentityIds && slot.userIdentityIds.length > 1
+            ? slot.userIdentityIds
+            : slot.userIdentityId ? [slot.userIdentityId] : []
+    );
+
     const getSlotFieldValueDisplay = (slot: BindingSlot, field: BindingField): { text: string; isEmpty: boolean } => {
         const options = getBindingFieldOptions(field);
+        if (field === "userIdentityId") {
+            const ids = slotIdentityIds(slot).filter(id => options.some(item => item.id === id));
+            if (ids.length > 1) {
+                return { text: ids.map(id => options.find(item => item.id === id)?.name || "").join("、"), isEmpty: false };
+            }
+        }
         if (isMultiBindingField(field)) {
             const selectedIds = (slot[field] || []).filter(id => options.some(item => item.id === id));
             if (selectedIds.length === 0) return { text: "", isEmpty: true };
@@ -504,7 +557,8 @@ export function BindingManager() {
         }
         const value = slot[field];
         const selected = options.find(item => item.id === value);
-        return selected ? { text: selected.name, isEmpty: false } : { text: "", isEmpty: true };
+        if (!selected) return { text: "", isEmpty: true };
+        return { text: selected.hint ? `${selected.name}（${selected.hint}）` : selected.name, isEmpty: false };
     };
 
     const getInheritedFieldLabel = (field: BindingField, fallback: string): string => {
@@ -667,6 +721,19 @@ export function BindingManager() {
                 rootOrder: loadApiConfigRootOrder(),
             };
         }
+        // 用户身份：有身份进了文件夹才分层（和设置页一样文件夹在前），不然照旧平铺、备注用浅灰色
+        if (field === "userIdentityId") {
+            const known = new Set(identityFolders.map(folder => folder.id));
+            if (!identities.some(i => i.folderId && known.has(i.folderId))) return null;
+            return {
+                items: identities.map(i => {
+                    const { name, hint } = userIdentityLabelParts(i, identities);
+                    return { id: i.id, name: hint ? `${name}（${hint}）` : name, folderId: i.folderId };
+                }),
+                folders: identityFolders,
+                rootOrder: [],
+            };
+        }
         return null;
     };
     const renderFolderPickerOptions = (
@@ -804,7 +871,10 @@ export function BindingManager() {
                                             }}
                                         >
                                             <span className="binding-sheet-check">{selected && <Check size={15} />}</span>
-                                            <span className="binding-sheet-option-text">{option.name}</span>
+                                            <span className="binding-sheet-option-text">
+                                                {option.name}
+                                                {option.hint ? <span className="binding-sheet-option-hint">（{option.hint}）</span> : null}
+                                            </span>
                                         </button>
                                     );
                                 })
@@ -826,8 +896,20 @@ export function BindingManager() {
         const selectedIds = isMulti ? ((currentSlot[field as MultiBindingField] || []).filter(id => options.some(item => item.id === id))) : [];
         const selectedValue = !isMulti ? currentSlot[field as SingleBindingField] : undefined;
         const emptyLabel = level === "global" ? "未设置" : getInheritedFieldLabel(field, inheritLabel);
+        // 角色 / 应用层的身份可以多选：一个角色绑好几个面具，先点的那个是主身份
+        const isIdentityMulti = field === "userIdentityId" && level !== "global";
+        const identityIds = isIdentityMulti ? slotIdentityIds(currentSlot).filter(id => options.some(item => item.id === id)) : [];
+        const toggleIdentity = (id: string) => {
+            const next = identityIds.includes(id) ? identityIds.filter(item => item !== id) : [...identityIds, id];
+            handleUpdatePatch({ userIdentityId: next[0], userIdentityIds: next.length > 1 ? next : undefined });
+        };
+        const showDone = isMulti || isIdentityMulti;
 
         const clearSelection = () => {
+            if (isIdentityMulti) {
+                handleUpdatePatch({ userIdentityId: undefined, userIdentityIds: undefined });
+                return;
+            }
             handleUpdate(field, undefined);
             if (!isMulti) setActiveSlotSheetField(null);
         };
@@ -859,7 +941,7 @@ export function BindingManager() {
                             <X size={17} />
                         </button>
                         <h3 className="binding-picker-title">选择{label}</h3>
-                        {isMulti ? (
+                        {showDone ? (
                             <button
                                 type="button"
                                 className="binding-picker-done-btn"
@@ -875,10 +957,12 @@ export function BindingManager() {
                         <div className="binding-sheet-list">
                             {folderPickerSource(field) ? renderFolderPickerOptions(
                                 field,
-                                id => (isMulti ? selectedIds.includes(id) : selectedValue === id),
+                                id => (isMulti ? selectedIds.includes(id) : isIdentityMulti ? identityIds.includes(id) : selectedValue === id),
                                 id => {
                                     if (isMulti) {
                                         toggleMulti(id);
+                                    } else if (isIdentityMulti) {
+                                        toggleIdentity(id);
                                     } else {
                                         handleUpdate(field, id);
                                         setActiveSlotSheetField(null);
@@ -888,10 +972,10 @@ export function BindingManager() {
                                     <button
                                         type="button"
                                         className="binding-sheet-option"
-                                        data-selected={isMulti ? selectedIds.length === 0 : !selectedValue}
+                                        data-selected={isMulti ? selectedIds.length === 0 : isIdentityMulti ? identityIds.length === 0 : !selectedValue}
                                         onClick={clearSelection}
                                     >
-                                        <span className="binding-sheet-check">{(isMulti ? selectedIds.length === 0 : !selectedValue) && <Check size={15} />}</span>
+                                        <span className="binding-sheet-check">{(isMulti ? selectedIds.length === 0 : isIdentityMulti ? identityIds.length === 0 : !selectedValue) && <Check size={15} />}</span>
                                         <span className="binding-sheet-option-text">{emptyLabel}</span>
                                     </button>
                                 ),
@@ -902,10 +986,10 @@ export function BindingManager() {
                                 <button
                                     type="button"
                                     className="binding-sheet-option"
-                                    data-selected={isMulti ? selectedIds.length === 0 : !selectedValue}
+                                    data-selected={isMulti ? selectedIds.length === 0 : isIdentityMulti ? identityIds.length === 0 : !selectedValue}
                                     onClick={clearSelection}
                                 >
-                                    <span className="binding-sheet-check">{(isMulti ? selectedIds.length === 0 : !selectedValue) && <Check size={15} />}</span>
+                                    <span className="binding-sheet-check">{(isMulti ? selectedIds.length === 0 : isIdentityMulti ? identityIds.length === 0 : !selectedValue) && <Check size={15} />}</span>
                                     <span className="binding-sheet-option-text">{emptyLabel}</span>
                                 </button>
                             )}
@@ -913,7 +997,7 @@ export function BindingManager() {
                                 <div className="binding-sheet-empty">暂无可选{label}，请先在对应设置页面创建。</div>
                             ) : (
                                 options.map(option => {
-                                    const selected = isMulti ? selectedIds.includes(option.id) : selectedValue === option.id;
+                                    const selected = isMulti ? selectedIds.includes(option.id) : isIdentityMulti ? identityIds.includes(option.id) : selectedValue === option.id;
                                     return (
                                         <button
                                             key={option.id}
@@ -924,6 +1008,8 @@ export function BindingManager() {
                                             onClick={() => {
                                                 if (isMulti) {
                                                     toggleMulti(option.id);
+                                                } else if (isIdentityMulti) {
+                                                    toggleIdentity(option.id);
                                                 } else {
                                                     handleUpdate(field, option.id);
                                                     setActiveSlotSheetField(null);
@@ -931,7 +1017,10 @@ export function BindingManager() {
                                             }}
                                         >
                                             <span className="binding-sheet-check">{selected && <Check size={15} />}</span>
-                                            <span className="binding-sheet-option-text">{option.name}</span>
+                                            <span className="binding-sheet-option-text">
+                                                {option.name}
+                                                {option.hint ? <span className="binding-sheet-option-hint">（{option.hint}）</span> : null}
+                                            </span>
                                         </button>
                                     );
                                 })
@@ -1073,6 +1162,7 @@ export function BindingManager() {
                         <div className="flex flex-col gap-3">
                             {renderAuxSelect("memorySummaryApiConfigId", "记忆总结 API")}
                             {renderAuxSelect("embeddingApiConfigId", "向量召回 API")}
+                            {renderAuxSelect("mixologyApiConfigId", "独家特调 API")}
                             {renderAuxSelect("mascotApiConfigId", "小卷助手 API")}
                             {renderAuxSelect("qaApiConfigId", "工坊 API")}
                             {renderAuxSelect("reasoningTranslateApiConfigId", "思维链翻译 API")}

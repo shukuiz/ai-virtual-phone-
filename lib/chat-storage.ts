@@ -13,6 +13,7 @@ import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { emitChatPluginEvent, runChatPluginTransformSync } from "./chat-plugin-hooks";
 import { parseAIResponse } from "./rich-message-parser";
 import { formatRichMediaForHistory } from "./llm-prompt-assembler";
+import { isUserReactionNotice, stripEmojiVariation } from "./chat-reactions";
 import { extractTextToolDirectiveText } from "./text-tool-protocol";
 
 export const DEFAULT_VISION_IMAGE_PROMPT_LIMIT = 1;
@@ -59,6 +60,18 @@ export type ChatSession = {
     collapseBilingualTranslation?: boolean;
     /** 丢弃角色输出的无效表情包（名称不在角色表情包与内置表情中时直接滤除该消息） */
     discardInvalidStickers?: boolean;
+    /** 灰色系统提示（拍一拍、转账、改日历……）里对方的名字显示成备注；默认关 = 显示大名。只改显示，存的和进提示词的还是大名 */
+    sysNoticeUseAlias?: boolean;
+    /** 我的网名：这个聊天里显示的我的名字（引用里的 @名字、美化主题的「名字 时间」）；空 = 用户人设的名字。只改显示 */
+    userNickname?: string;
+    /** 语音条单击转文字：开了 = 单击显示文字、长按菜单里播放；默认关 = 单击播放、长按菜单里转文字 */
+    voiceTapToText?: boolean;
+    /** 快捷回应：双击角色消息时出现的三个表情；空 = 💗❕💦 */
+    quickReactions?: string[];
+    /** 角色能贴的表情（不限数量，和快捷回应分开）；空 = 💗❕💦 */
+    charReactions?: string[];
+    /** 回应小方框里显示数量（💗 1）；默认不显示 */
+    showReactionCount?: boolean;
     bilingualTranslationPrompt?: string;
     offlineBilingualTranslationPrompt?: string;
     nativeExpandedToolSourceIds?: string[];
@@ -83,6 +96,12 @@ export type ChatSession = {
     groupMutes?: Record<string, string>; // (characterId | "self") → mute expiry ISO
     allowAdminActionsOnUser?: boolean; // characters may kick/mute the user (default off)
     isSpectator?: boolean; // 围观群：用户不在群内，只能生成/线下
+    /** 双 user 群：我在群里用的身份（面具 id），按建群时选的顺序，第一个是主身份。空 = 老群，照旧用绑定的人设 */
+    userIdentityIds?: string[];
+    /** 现在以哪个身份发言（userIdentityIds 里的一个）；空 = 第一个 */
+    activeUserIdentityId?: string;
+    /** 主身份以外每个身份在群里的昵称（只改显示）；主身份的昵称还是 userNickname */
+    userIdentityNicknames?: Record<string, string>;
 };
 
 export type ChatMessageStatus = "sending" | "sent" | "read" | "failed";
@@ -106,9 +125,22 @@ export type ChatMessage = {
     toolExecutionId?: string; // Links visible tool attachments to their persisted tool result
     editableResponseText?: string; // Processed text shown in the reply editor
     isRetracted?: boolean;
+    /** {{user}} 给这条（角色的）消息贴的表情 */
+    userReaction?: string;
+    userThought?: string; // {{user}}思维链：这条消息没说出口的想法
+    userThoughtSeen?: boolean; // 角色看没看；没看的不进提示词和记忆
+    /** 聊天番外的指令卡（mediaType 是 system_instruction）：这一篇的标题、开关和模型原文 */
+    fanwai?: {
+        title?: string;
+        includeMain: boolean;
+        includePrevious: boolean;
+        raw?: string;
+    };
     mediaType?: "image" | "audio" | "video"
         | "red_packet" | "transfer" | "location"
         | "poke" | "sticker" | "quote" | "dice"
+        | "reaction" // 角色给 {{user}} 某条消息贴的表情（显示成灰色系统提示）
+        | "avatar_change" // 角色在回复里写 [换头像]，把 {{user}} 最近发的照片换成这个聊天里 TA 的头像（灰色系统提示）
         | "voice_call" | "video_call"
         | "accept_red_packet" | "decline_red_packet" | "accept_transfer" | "decline_transfer"
         | "payment_request" | "accept_payment_request" | "decline_payment_request"
@@ -126,7 +158,8 @@ export type ChatMessage = {
         | "group_admin_notice"
         | "media_file"
         | `plugin:${string}`; // 聊天插件自定义消息类型（由注册该 kind 的插件渲染气泡）
-    origin?: "chat" | "reading_discuss" | "custom_app" | "custom_app_background";
+    /** screen_chat：屏幕速聊发截屏时那行灰字（lib/reality-bridge/engine） */
+    origin?: "chat" | "reading_discuss" | "custom_app" | "custom_app_background" | "screen_chat";
     mediaUrl?: string;
     mediaData?: {
         amount?: number;          // 红包/转账金额
@@ -140,10 +173,19 @@ export type ChatMessage = {
         diceFace?: number;        // 骰子点数（1-6），气泡翻滚后定格并与全屏动效一致
         pokeSender?: string;      // 拍一拍发起人名字
         pokeTarget?: string;      // 拍一拍目标名字
+        reactionEmoji?: string;   // 回应：贴的表情
+        reactionPreview?: string; // 回应：模型写的原文片段（用来找是哪条）
+        reactionTargetId?: string;// 回应：被回应的消息 ID（落库时算好；没有就按原文找）
+        reactionBy?: string;      // 回应：谁贴的（显示名）
+        avatarBy?: string;        // 换头像：谁换的（显示名）
+        avatarKey?: string;       // 换头像：换的是 avatarOverrides 里哪个 key（角色 id）
+        avatarRef?: string;       // 换头像：换上的那张（chatmsg:照片消息id，裁好存进图片库后换成图片库 id）
+        avatarPrevRef?: string;   // 换头像：换之前这个聊天里 TA 的头像（没有 = 用档案头像）；删掉这条提示时换回去
+        avatarSourceId?: string;  // 换头像：用的是哪条 {{user}} 发的照片
         contactCardName?: string; // 名片被推荐人名字（渲染时按推荐人同世界实时解析，未建档也可成卡）
         senderName?: string;      // 转账发起人显示名（群聊）
         recipientId?: string;     // 转账收款人角色 ID
-        recipientName?: string;   // 转账收款人显示名
+        recipientName?: string;   // 转账收款人显示名；{{user}} 贴表情的提示里 = 被回应的人
         claimedBy?: string[];     // 群红包已领取人名列表
         claimedAmounts?: Record<string, number>; // 拼手气红包：每人领取金额
         walletTransactionId?: string; // 发送红包/转账时扣款流水
@@ -264,6 +306,7 @@ export type ChatMessage = {
     // Group chat fields
     senderCharacterId?: string; // which character sent this assistant message in a group chat
     senderName?: string; // cached display name to avoid repeated lookups
+    senderIdentityId?: string; // 双 user 群：{{user}} 这条是哪个身份（面具 id）发的；没有 = 主身份
 };
 
 export type ChatAppSettings = {
@@ -303,6 +346,7 @@ const MEDIA_PREVIEW_MAP: Record<string, string> = {
     image: "[图片]", audio: "[语音]", video: "[视频]",
     red_packet: "[红包]", transfer: "[转账]", location: "[位置]",
     poke: "[拍了拍你]", sticker: "[表情]", quote: "[引用]", dice: "[掷骰子]",
+    reaction: "[回应]",
     gift: "[礼物]",
     contact_card: "[名片]",
     payment_request: "[代付请求]",
@@ -321,6 +365,15 @@ export function isReadingDiscussMessage(msg: Pick<ChatMessage, "origin" | "media
 
 export function isSystemInstructionMessage(msg: Pick<ChatMessage, "role" | "mediaType">): boolean {
     return msg.role === "system" && msg.mediaType === "system_instruction";
+}
+
+/** 屏幕速聊发截屏时那行灰字：存的是人设名字（进提示词用），显示时 {{user}} 那里换成这个聊天的「我的网名」 */
+export function isScreenChatNotice(msg: Pick<ChatMessage, "origin" | "mediaType">): boolean {
+    return msg.origin === "screen_chat" && msg.mediaType === "group_admin_notice";
+}
+
+export function formatScreenChatNotice(userName: string, charName: string): string {
+    return `${userName}通过悬浮球将当前界面发给${charName}`;
 }
 
 export function getChatMessagePreview(msg: ChatMessage): string {
@@ -344,6 +397,12 @@ export function getChatMessagePreview(msg: ChatMessage): string {
     if (isSystemInstructionMessage(msg)) {
         const content = msg.content.trim();
         return content ? `[系统指令] ${content}` : "[系统指令]";
+    }
+
+    if (isScreenChatNotice(msg)) {
+        const nickname = _sessionsCache.find(s => s.id === msg.sessionId)?.userNickname?.trim();
+        const at = msg.content.indexOf("通过悬浮球");
+        return nickname && at >= 0 ? nickname + msg.content.slice(at) : msg.content;
     }
 
     // Action notifications: show natural language with user name → "你"
@@ -376,6 +435,22 @@ export function getChatMessagePreview(msg: ChatMessage): string {
     if (callReject) return `你拒绝了${callReject[1]}`;
     const callCancel = msg.content?.match(/\[我取消了((?:群?(?:语音|视频))通话)\]/);
     if (callCancel) return `你取消了${callCancel[1]}`;
+
+    if (msg.mediaType === "avatar_change") {
+        const sess = _sessionsCache.find(s => s.id === msg.sessionId);
+        const who = msg.mediaData?.avatarBy || msg.senderName || (!sess?.isGroup
+            ? loadCharacters().find(c => c.id === sess?.contactId)?.name
+            : undefined) || "对方";
+        return `${who}更换了头像`;
+    }
+    if (msg.mediaType === "reaction" && msg.mediaData?.reactionEmoji) {
+        if (isUserReactionNotice(msg)) return `你回应了${msg.mediaData.recipientName || "对方"}的消息：${msg.mediaData.reactionEmoji}`;
+        const sess = _sessionsCache.find(s => s.id === msg.sessionId);
+        const reactor = msg.mediaData.reactionBy || msg.senderName || (!sess?.isGroup
+            ? loadCharacters().find(c => c.id === sess?.contactId)?.name
+            : undefined) || "对方";
+        return `${reactor}回应了你的消息：${msg.mediaData.reactionEmoji}`;
+    }
 
     // Poke: "你 拍了拍 XX" / "XX 拍了拍 你" (no brackets, user name → "你")
     if (msg.mediaType === "poke") {
@@ -1101,9 +1176,10 @@ export function createOrGetSession(contactId: string): ChatSession {
     return newSession;
 }
 
-export function createGroupSession(groupName: string, participantIds: string[], options?: { isSpectator?: boolean }): ChatSession {
+export function createGroupSession(groupName: string, participantIds: string[], options?: { isSpectator?: boolean; userIdentityIds?: string[] }): ChatSession {
     const sessions = loadChatSessions();
     const isSpectator = options?.isSpectator === true;
+    const userIdentityIds = isSpectator ? [] : (options?.userIdentityIds || []);
     const newSession: ChatSession = {
         id: `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         contactId: `group_${Date.now()}`, // synthetic contactId for group
@@ -1119,10 +1195,14 @@ export function createGroupSession(groupName: string, participantIds: string[], 
         // 围观群用户不在群内，群主落在第一位成员头上
         groupOwnerId: isSpectator ? participantIds[0] : "self",
         ...(isSpectator ? { isSpectator: true } : {}),
+        ...(userIdentityIds.length > 0 ? { userIdentityIds, activeUserIdentityId: userIdentityIds[0] } : {}),
     };
     saveChatSessions([newSession, ...sessions]);
     return newSession;
 }
+
+/** 聊天番外的消息挂在「fanwai:正篇会话id」下：不在会话列表里，正篇删掉时一起删 */
+export const CHAT_FANWAI_SESSION_PREFIX = "fanwai:";
 
 export function deleteChatSession(sessionId: string) {
     const sessions = loadChatSessions();
@@ -1130,6 +1210,9 @@ export function deleteChatSession(sessionId: string) {
     saveChatSessions(filtered);
     dbDeleteSession(sessionId);
     clearChatSessionMessages(sessionId); // Cleanup associated messages
+    if (_messagesCache.some(m => m.sessionId === CHAT_FANWAI_SESSION_PREFIX + sessionId)) {
+        clearChatSessionMessages(CHAT_FANWAI_SESSION_PREFIX + sessionId);
+    }
 }
 
 // 把一个会话的全部消息挪到另一个会话名下（重复会话合并用）。
@@ -1137,7 +1220,15 @@ export function deleteChatSession(sessionId: string) {
 export function reassignChatSessionMessages(fromSessionId: string, toSessionId: string): number {
     if (fromSessionId === toSessionId) return 0;
     const changed: ChatMessage[] = [];
+    const fromFanwai = CHAT_FANWAI_SESSION_PREFIX + fromSessionId;
+    const toFanwai = CHAT_FANWAI_SESSION_PREFIX + toSessionId;
     _messagesCache = _messagesCache.map(message => {
+        // 番外跟着正篇一起挪
+        if (message.sessionId === fromFanwai) {
+            const updated = { ...message, sessionId: toFanwai };
+            changed.push(updated);
+            return updated;
+        }
         if (message.sessionId !== fromSessionId) return message;
         const updated = { ...message, sessionId: toSessionId };
         changed.push(updated);
@@ -1179,6 +1270,16 @@ export function isCalendarChangeNotice(msg: object): boolean {
     return value.calendarChangeNotice === true || value.origin === "calendar_character_action";
 }
 
+/** 双 user 群里 {{user}} 发的每一条记上是哪个身份说的（现在的发言身份）；番外跟着正篇的群 */
+function stampGroupUserIdentity(msg: ChatMessage): void {
+    if (msg.role !== "user" || msg.senderIdentityId) return;
+    const baseId = msg.sessionId.startsWith(CHAT_FANWAI_SESSION_PREFIX) ? msg.sessionId.slice(CHAT_FANWAI_SESSION_PREFIX.length) : msg.sessionId;
+    const sess = _sessionsCache.find(s => s.id === baseId);
+    const ids = sess?.isGroup && !sess.isSpectator ? sess.userIdentityIds || [] : [];
+    if (ids.length < 2) return;
+    msg.senderIdentityId = sess?.activeUserIdentityId && ids.includes(sess.activeUserIdentityId) ? sess.activeUserIdentityId : ids[0];
+}
+
 export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "status"> & {
     status?: ChatMessageStatus;
     createdAt?: string;
@@ -1190,6 +1291,8 @@ export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "sta
         order: getNextMessageOrder(msg.sessionId),
         status: msg.status || "sent"
     };
+    stampGroupUserIdentity(newMsg);
+    newMsg = withMaterializedAvatarRefs(newMsg);
 
     // 聊天插件织入点：消息落库前同步改写（全部消息路径都会经过这里）
     const pluginResult = runChatPluginTransformSync("message.beforePersist", { message: newMsg });
@@ -1286,6 +1389,11 @@ function messageToEditableRawPart(message: ChatMessage): string {
         const target = message.mediaData?.pokeTarget?.trim();
         if (sender && target) return `[${sender}拍了拍${target}]`;
     }
+    if (message.mediaType === "avatar_change") return "[换头像]";
+    if (message.mediaType === "reaction") {
+        const emoji = message.mediaData?.reactionEmoji?.trim();
+        return emoji ? `[回应:${emoji}:${message.mediaData?.reactionPreview?.trim() || ""}]` : "";
+    }
     if (message.mediaType === "image") {
         const label = message.mediaData?.label?.trim() || message.content.trim();
         if (label) return `[照片:${label}]`;
@@ -1332,7 +1440,7 @@ export function editableRawForResponseBatch(sessionId: string, responseBatchId: 
         && message.role === "assistant"
     );
     const missingMedia = batch.some(message => {
-        if (!message.mediaType || message.mediaType === "image" || message.mediaType === "poke") return false;
+        if (!message.mediaType || message.mediaType === "image" || message.mediaType === "poke" || message.mediaType === "reaction" || message.mediaType === "avatar_change") return false;
         // 日历通知本来就不在 AI 原文里，不算「丢了」
         if (isCalendarChangeNotice(message)) return false;
         if (message.mediaType === "tool_notice" || message.mediaType === "tool_result" || message.mediaType === "tool_call") return false;
@@ -1346,6 +1454,7 @@ export function editableRawForResponseBatch(sessionId: string, responseBatchId: 
 }
 
 function normalizeParsedRawPartForCompare(part: ReturnType<typeof parseAIResponse>["parts"][number]): string {
+    if (part.mediaType === "reaction" || part.mediaType === "avatar_change") return "";
     if (part.mediaType === "poke") {
         const sender = part.mediaData?.pokeSender?.trim();
         const target = part.mediaData?.pokeTarget?.trim();
@@ -1363,6 +1472,8 @@ function rawTextStillContainsDeletedPart(rawText: string, deleted: ChatMessage):
     try {
         return parseAIResponse(rawText, []).parts.some(part => {
             if (deleted.mediaType === "poke" && part.mediaType === "poke") return true;
+            if (deleted.mediaType === "reaction" && part.mediaType === "reaction") return true;
+            if (deleted.mediaType === "avatar_change" && part.mediaType === "avatar_change") return true;
             const normalized = normalizeParsedRawPartForCompare(part);
             if (!normalized) return false;
             return normalized === deletedText
@@ -1464,6 +1575,54 @@ function syncDeletedResponseBatchMetadata(deletedMessages: ChatMessage[]): void 
     dbPutMessages([...changed.values()]);
 }
 
+// 通话留痕（「[我发起了语音通话]」这类）渲染成灰色系统小字
+export const CALL_SYSTEM_TEXT_RE = /\[我(?:向.+)?(?:发起了|挂断了|拒绝了|取消了)(?:群?(?:语音|视频)通话)/;
+
+/** 拍一拍/群管理通知/通话留痕渲染成灰色系统小字，没有 💭 面板入口——
+ *  状态栏/内心独白/状态值挂上去会被显示层吞掉，挂载时必须跳过它们 */
+export function canCarryFoldedPanel(part: { content?: string; mediaType?: ChatMessage["mediaType"] }): boolean {
+    if (part.mediaType === "poke" || part.mediaType === "group_admin_notice" || part.mediaType === "reaction" || part.mediaType === "avatar_change") return false;
+    return !CALL_SYSTEM_TEXT_RE.test(part.content || "");
+}
+
+/** 状态栏、内心独白、状态值、思维链只挂在一次回复的第一条气泡上。删掉驮着它们的那条时，
+ *  顺延到这次回复剩下的第一条能显示面板的消息上，不跟着一起没了；整次回复都删光就不管。
+ *  要在 syncDeletedResponseBatchMetadata 之前跑：那边重建原文时按剩下的消息找状态栏。 */
+function carryFoldedPanelToRemainingBatch(deletedMessages: ChatMessage[]): void {
+    const changed = new Map<string, ChatMessage>();
+    for (const deleted of [...deletedMessages].sort(compareChatMessages)) {
+        if (deleted.role !== "assistant" || !deleted.responseBatchId) continue;
+        const hasState = !!(deleted.stateValues && deleted.stateValues.length > 0);
+        if (!deleted.statusPanel && !deleted.innerMonologue && !deleted.reasoningText && !hasState) continue;
+        const target = _messagesCache
+            .filter(message =>
+                message.sessionId === deleted.sessionId
+                && message.responseBatchId === deleted.responseBatchId
+                && message.role === "assistant"
+                && message.mediaType !== "tool_notice"
+                && message.mediaType !== "tool_result"
+                && canCarryFoldedPanel(message)
+            )
+            .sort(compareChatMessages)[0];
+        if (!target) continue;
+        const next = { ...(changed.get(target.id) || target) };
+        if (!next.statusPanel && deleted.statusPanel) {
+            next.statusPanel = deleted.statusPanel;
+            next.statusRegionMode = deleted.statusRegionMode;
+        }
+        if (!next.innerMonologue && deleted.innerMonologue) next.innerMonologue = deleted.innerMonologue;
+        if (!next.reasoningText && deleted.reasoningText) next.reasoningText = deleted.reasoningText;
+        if (hasState && !(next.stateValues && next.stateValues.length > 0)) {
+            next.stateValues = deleted.stateValues;
+            next.freshStateValues = deleted.freshStateValues;
+        }
+        changed.set(target.id, next);
+    }
+    if (changed.size === 0) return;
+    _messagesCache = _messagesCache.map(message => changed.get(message.id) || message);
+    dbPutMessages([...changed.values()]);
+}
+
 function expandToolExecutionDeleteSet(messages: ChatMessage[]): ChatMessage[] {
     const toolExecutionIds = new Set(
         messages
@@ -1488,6 +1647,195 @@ function expandToolExecutionDeleteSet(messages: ChatMessage[]): ChatMessage[] {
     return expanded;
 }
 
+/** {{user}} 贴表情的那条灰字被删了：跟角色那边一样，被贴那条下面的小方框也跟着没（清掉它的 userReaction）。
+ *  已经换成别的表情了（换表情时先删旧灰字）就不动；要在 _messagesCache 去掉删除项之后跑 */
+function dropUserReactionsOfDeletedNotices(deletedMessages: readonly ChatMessage[]): void {
+    const changed: ChatMessage[] = [];
+    for (const notice of deletedMessages) {
+        if (!isUserReactionNotice(notice)) continue;
+        const targetId = notice.mediaData?.reactionTargetId;
+        const emoji = notice.mediaData?.reactionEmoji;
+        if (!targetId || !emoji) continue;
+        const idx = _messagesCache.findIndex(m => m.id === targetId);
+        if (idx < 0) continue;
+        const target = _messagesCache[idx];
+        if (!target.userReaction || stripEmojiVariation(target.userReaction) !== stripEmojiVariation(emoji)) continue;
+        if (_messagesCache.some(m => isUserReactionNotice(m) && m.mediaData?.reactionTargetId === targetId)) continue;
+        const next = { ...target };
+        delete next.userReaction;
+        _messagesCache[idx] = next;
+        changed.push(next);
+    }
+    if (changed.length > 0) dbPutMessages(changed);
+}
+
+// ── 角色自己换头像 ──
+// 角色在回复里写 [换头像]：把 {{user}} 最近发的那张照片记成这个聊天里 TA 的头像（和点头像换的是同一处 avatarOverrides）。
+// 先记成「chatmsg:照片消息id」，聊天窗显示时裁成方形存进图片库，再换成图片库 id（见 use-chat-avatar-overrides）。
+// 那条灰字提示记着换之前是哪张：删掉提示（包括重说这一轮）时，头像还是这张就换回去。
+
+export const CHAT_AVATAR_OVERRIDES_CHANGED_EVENT = "chat-avatar-overrides-changed";
+export const CHAT_MESSAGE_AVATAR_PREFIX = "chatmsg:";
+/** 往回找 {{user}} 发的照片最多看这么多条，太久以前的不算 */
+const AVATAR_PHOTO_LOOKBACK = 40;
+/** 「chatmsg:照片id」→ 裁好存进图片库的 id。单聊的提示要等前面的气泡一条条显示完才落库，
+ *  常常比照片裁好还晚：落库时按这张表换掉，删提示时才对得上现在的头像 */
+const materializedAvatarRefs = new Map<string, string>();
+
+function withMaterializedAvatarRefs(message: ChatMessage): ChatMessage {
+    if (message.mediaType !== "avatar_change" || !message.mediaData) return message;
+    const ref = materializedAvatarRefs.get(message.mediaData.avatarRef || "");
+    const prev = materializedAvatarRefs.get(message.mediaData.avatarPrevRef || "");
+    if (!ref && !prev) return message;
+    return {
+        ...message,
+        mediaData: { ...message.mediaData, ...(ref ? { avatarRef: ref } : {}), ...(prev ? { avatarPrevRef: prev } : {}) },
+    };
+}
+
+export function findChatMessageById(messageId: string): ChatMessage | undefined {
+    return _messagesCache.find(message => message.id === messageId);
+}
+
+function findLatestUserPhoto(sessionId: string, before?: ChatMessage): ChatMessage | null {
+    // 编辑回复时这一批已经先从缓存里拿掉了，所以按先后比，不按下标找
+    const list = before
+        ? getSortedSessionMessages(sessionId).filter(message => compareChatMessages(message, before) < 0)
+        : getSortedSessionMessages(sessionId);
+    for (let i = list.length - 1, seen = 0; i >= 0 && seen < AVATAR_PHOTO_LOOKBACK; i--, seen++) {
+        const message = list[i];
+        if (message.role === "user" && message.mediaType === "image" && message.mediaUrl && !message.isRetracted) return message;
+    }
+    return null;
+}
+
+function setSessionAvatarOverride(sessionId: string, key: string, ref: string | undefined): void {
+    const sessions = loadChatSessions();
+    const index = sessions.findIndex(item => item.id === sessionId);
+    if (index === -1) return;
+    const next = { ...(sessions[index].avatarOverrides || {}) };
+    if (ref) next[key] = ref;
+    else delete next[key];
+    const avatarOverrides = Object.keys(next).length > 0 ? next : undefined;
+    sessions[index] = { ...sessions[index], avatarOverrides };
+    saveChatSessions(sessions);
+    if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(CHAT_AVATAR_OVERRIDES_CHANGED_EVENT, { detail: { sessionId, avatarOverrides } }));
+    }
+}
+
+/** 角色写了 [换头像]：换上 {{user}} 最近发的照片，返回那条灰字提示；最近没发过照片就什么都不做、返回 null。
+ *  before：只找这条消息之前的照片（编辑回复时用这一批的第一条） */
+export function applyCharacterAvatarChange(
+    sessionId: string,
+    characterId: string,
+    actorName: string,
+    options?: { before?: ChatMessage },
+): { content: string; mediaType: "avatar_change"; mediaData: NonNullable<ChatMessage["mediaData"]> } | null {
+    if (!sessionId || !characterId) return null;
+    const photo = findLatestUserPhoto(sessionId, options?.before);
+    if (!photo) return null;
+    const session = loadChatSessions().find(item => item.id === sessionId);
+    if (!session) return null;
+    const prev = session.avatarOverrides?.[characterId];
+    // 这张照片这次打开 app 里已经裁好存过：直接用存好的那张，提示和头像记的才一致
+    const photoRef = `${CHAT_MESSAGE_AVATAR_PREFIX}${photo.id}`;
+    const ref = materializedAvatarRefs.get(photoRef) || photoRef;
+    if (prev !== ref) setSessionAvatarOverride(sessionId, characterId, ref);
+    const name = actorName || "对方";
+    return {
+        content: `${name}更换了头像`,
+        mediaType: "avatar_change",
+        mediaData: {
+            avatarBy: name,
+            avatarKey: characterId,
+            avatarRef: ref,
+            ...(prev ? { avatarPrevRef: prev } : {}),
+            avatarSourceId: photo.id,
+        },
+    };
+}
+
+/** 换头像的提示被删了：从新到旧，头像还是那次换上的就换回之前那张（之后又手动换过的不动） */
+function revertAvatarChangeNotices(deletedMessages: readonly ChatMessage[]): void {
+    const notices = deletedMessages
+        .filter(message => message.mediaType === "avatar_change" && message.mediaData?.avatarRef && message.mediaData?.avatarKey)
+        .sort(compareChatMessages)
+        .reverse();
+    for (const raw of notices) {
+        const notice = withMaterializedAvatarRefs(raw);
+        const key = notice.mediaData!.avatarKey!;
+        const current = loadChatSessions().find(item => item.id === notice.sessionId)?.avatarOverrides?.[key];
+        if (current !== notice.mediaData!.avatarRef) continue;
+        setSessionAvatarOverride(notice.sessionId, key, notice.mediaData!.avatarPrevRef);
+    }
+}
+
+/** 编辑回复重建时：新内容里还有 [换头像] 就沿用原来那次（不重新挑照片），原来没有的现换；原来有、编辑后没了的换回去 */
+function carryAvatarChangeNotices<T extends { mediaType?: ChatMessage["mediaType"]; mediaData?: ChatMessage["mediaData"]; senderCharacterId?: string }>(
+    sessionId: string,
+    oldMessages: readonly ChatMessage[],
+    parts: readonly T[],
+    defaultKey: string | undefined,
+    before: ChatMessage,
+): T[] {
+    const old = oldMessages.filter(message => message.mediaType === "avatar_change" && message.mediaData?.avatarRef).map(withMaterializedAvatarRefs);
+    const used = new Set<string>();
+    const next = parts.map(part => {
+        if (part.mediaType !== "avatar_change") return part;
+        const key = part.senderCharacterId || defaultKey;
+        const match = old.find(message => !used.has(message.id) && (!key || message.mediaData?.avatarKey === key));
+        if (match) {
+            used.add(match.id);
+            return { ...part, mediaData: { ...match.mediaData, ...part.mediaData, avatarRef: match.mediaData?.avatarRef, avatarPrevRef: match.mediaData?.avatarPrevRef, avatarKey: match.mediaData?.avatarKey, avatarSourceId: match.mediaData?.avatarSourceId } };
+        }
+        if (!key) return part;
+        const applied = applyCharacterAvatarChange(sessionId, key, part.mediaData?.avatarBy || "", { before });
+        return applied ? { ...part, mediaData: { ...part.mediaData, ...applied.mediaData } } : part;
+    });
+    revertAvatarChangeNotices(old.filter(message => !used.has(message.id)));
+    return next;
+}
+
+/** 照片裁好存进图片库以后：会话里的头像、灰字提示里记的「chatmsg:…」都换成图片库 id（照片消息删了头像也还在） */
+export function replaceAvatarOverrideRef(oldRef: string, newRef: string): void {
+    if (!oldRef || !newRef || oldRef === newRef) return;
+    materializedAvatarRefs.set(oldRef, newRef);
+    const sessions = loadChatSessions();
+    const changedSessions: ChatSession[] = [];
+    const nextSessions = sessions.map(session => {
+        const overrides = session.avatarOverrides;
+        if (!overrides || !Object.values(overrides).includes(oldRef)) return session;
+        const avatarOverrides = Object.fromEntries(Object.entries(overrides).map(([key, ref]) => [key, ref === oldRef ? newRef : ref]));
+        const next = { ...session, avatarOverrides };
+        changedSessions.push(next);
+        return next;
+    });
+    if (changedSessions.length > 0) saveChatSessions(nextSessions);
+    const changedMessages: ChatMessage[] = [];
+    _messagesCache = _messagesCache.map(message => {
+        if (message.mediaType !== "avatar_change" || !message.mediaData) return message;
+        const { avatarRef, avatarPrevRef } = message.mediaData;
+        if (avatarRef !== oldRef && avatarPrevRef !== oldRef) return message;
+        const next = {
+            ...message,
+            mediaData: {
+                ...message.mediaData,
+                ...(avatarRef === oldRef ? { avatarRef: newRef } : {}),
+                ...(avatarPrevRef === oldRef ? { avatarPrevRef: newRef } : {}),
+            },
+        };
+        changedMessages.push(next);
+        return next;
+    });
+    if (changedMessages.length > 0) dbPutMessages(changedMessages);
+    if (typeof window !== "undefined") {
+        for (const session of changedSessions) {
+            window.dispatchEvent(new CustomEvent(CHAT_AVATAR_OVERRIDES_CHANGED_EVENT, { detail: { sessionId: session.id, avatarOverrides: session.avatarOverrides } }));
+        }
+    }
+}
+
 export function deleteChatMessage(messageId: string) {
     const targetMsg = _messagesCache.find(m => m.id === messageId);
     if (!targetMsg) return;
@@ -1496,7 +1844,10 @@ export function deleteChatMessage(messageId: string) {
     const deletedMessages = expandToolExecutionDeleteSet([targetMsg]);
     const deletedIds = new Set(deletedMessages.map(message => message.id));
     _messagesCache = _messagesCache.filter(message => !deletedIds.has(message.id));
+    carryFoldedPanelToRemainingBatch(deletedMessages);
     syncDeletedResponseBatchMetadata(deletedMessages);
+    dropUserReactionsOfDeletedNotices(deletedMessages);
+    revertAvatarChangeNotices(deletedMessages);
     dbDeleteMessagesByIds([...deletedIds]);
 
     // Recalculate the last message for the session to update the preview
@@ -1533,6 +1884,8 @@ export function deleteChatMessagesFrom(messageId: string) {
 
     _messagesCache = _messagesCache.filter(m => !deletedIdSet.has(m.id));
     syncDeletedResponseBatchMetadata(deletedMessages);
+    dropUserReactionsOfDeletedNotices(deletedMessages);
+    revertAvatarChangeNotices(deletedMessages);
     dbDeleteMessagesByIds(deletedIds);
 
     const lastMsg = getLastVisibleSessionMessage(sessionId);
@@ -1566,7 +1919,10 @@ export function deleteChatMessagesByIds(sessionId: string, messageIds: string[])
 
     const deletedIdSet = new Set(deletedIds);
     _messagesCache = _messagesCache.filter(m => m.sessionId !== sessionId || !deletedIdSet.has(m.id));
+    carryFoldedPanelToRemainingBatch(deletedMessages);
     syncDeletedResponseBatchMetadata(deletedMessages);
+    dropUserReactionsOfDeletedNotices(deletedMessages);
+    revertAvatarChangeNotices(deletedMessages);
     dbDeleteMessagesByIds(deletedIds);
     reindexSessionMessageOrders(sessionId);
 
@@ -1861,7 +2217,7 @@ export async function persistMessageVoiceAudio(
 
 export function updateChatMessage(
     messageId: string,
-    patch: Partial<Pick<ChatMessage, "content" | "mediaType" | "mediaUrl" | "mediaData">>,
+    patch: Partial<Pick<ChatMessage, "content" | "mediaType" | "mediaUrl" | "mediaData" | "fanwai" | "userReaction">>,
 ): ChatMessage | null {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx === -1) return null;
@@ -2007,15 +2363,67 @@ export function replaceMessageWithParts(
             followUpIndex: original.followUpIndex,
             senderCharacterId: original.senderCharacterId,
             senderName: original.senderName,
+            senderIdentityId: original.senderIdentityId,
         };
         _messagesCache.splice(idx + i, 0, newMsg);
         dbPutMessage(newMsg);
         newMsgs.push(newMsg);
     }
 
+    carryUserReactions([original], newMsgs);
     reindexSessionMessageOrders(original.sessionId);
     const newIds = new Set(newMsgs.map(msg => msg.id));
     return getSortedSessionMessages(original.sessionId).filter(msg => newIds.has(msg.id));
+}
+
+/** 能贴表情的角色消息（双击能弹出来的那种气泡）；拍一拍 / 回应 / 领取这类系统小字、工具调用、只驮面板的空消息都不算 */
+const NON_REACTABLE_MEDIA = new Set([
+    "poke", "reaction", "tool_call", "tool_result", "tool_notice", "group_admin_notice",
+    "accept_red_packet", "decline_red_packet", "accept_transfer", "decline_transfer", "accept_payment_request", "decline_payment_request",
+]);
+function isReactableAssistantBubble(msg: ChatMessage): boolean {
+    if (msg.role !== "assistant" || isCalendarChangeNotice(msg)) return false;
+    if (msg.mediaType) return !NON_REACTABLE_MEDIA.has(msg.mediaType);
+    return msg.content.trim().length > 0;
+}
+function reactionMatchText(msg: ChatMessage): string {
+    return (msg.content || String(msg.mediaData?.label ?? "")).replace(/\s+/g, "");
+}
+
+/**
+ * 编辑 / 重新解析时整批消息换了新 id：{{user}} 贴过的表情跟着搬过去（直接改 newMessages 里的对象，调用方随后写库）。
+ * 同一个角色的消息里，先找文字一样的那条；找不到就按「第几条气泡」对上，编辑后条数少了就落在最后一条
+ * （最后一条已经有搬过去的表情了就不贴）。
+ */
+function carryUserReactions(oldMessages: readonly ChatMessage[], newMessages: ChatMessage[]): void {
+    const reacted = oldMessages.filter(m => m.userReaction && isReactableAssistantBubble(m));
+    if (reacted.length === 0) return;
+    const taken = new Set<string>();
+    const moved = new Map<string, string>();
+    for (const old of reacted) {
+        const sender = old.senderCharacterId || "";
+        const oldBubbles = oldMessages.filter(m => isReactableAssistantBubble(m) && (m.senderCharacterId || "") === sender);
+        const newBubbles = newMessages.filter(m => isReactableAssistantBubble(m) && (m.senderCharacterId || "") === sender);
+        if (newBubbles.length === 0) continue;
+        const text = reactionMatchText(old);
+        const target = (text ? newBubbles.find(m => !taken.has(m.id) && reactionMatchText(m) === text) : undefined)
+            ?? newBubbles[Math.min(Math.max(oldBubbles.indexOf(old), 0), newBubbles.length - 1)];
+        // 那个位置已经有别的表情搬过去了 = 原来那条被合并 / 删掉了，就不贴到别的消息上
+        if (!target || taken.has(target.id)) continue;
+        target.userReaction = old.userReaction;
+        taken.add(target.id);
+        moved.set(old.id, target.id);
+    }
+    // 那条「你回应了XX的消息」灰字也改指新 id，之后取消 / 删提示还能对上
+    const changedNotices: ChatMessage[] = [];
+    _messagesCache.forEach((msg, idx) => {
+        const to = isUserReactionNotice(msg) ? moved.get(msg.mediaData?.reactionTargetId || "") : undefined;
+        if (!to) return;
+        const next = { ...msg, mediaData: { ...msg.mediaData, reactionTargetId: to } };
+        _messagesCache[idx] = next;
+        changedNotices.push(next);
+    });
+    if (changedNotices.length > 0) dbPutMessages(changedNotices);
 }
 
 export function replaceResponseBatchWithParts(
@@ -2060,8 +2468,15 @@ export function replaceResponseBatchWithParts(
     _messagesCache = _messagesCache.filter(m => !batchIds.has(m.id));
     dbDeleteMessagesByIds(deletedIds);
 
+    const carriedParts = carryAvatarChangeNotices(
+        sessionId,
+        batchMessages,
+        parts,
+        firstMessage.senderCharacterId || loadChatSessions().find(item => item.id === sessionId)?.contactId,
+        firstMessage,
+    );
     const baseTime = new Date(firstMessage.createdAt).getTime();
-    const visibleMessages: ChatMessage[] = parts.map((part, index) => ({
+    const visibleMessages: ChatMessage[] = carriedParts.map((part, index) => ({
         id: createMessageId(),
         sessionId,
         role: firstMessage.role,
@@ -2121,6 +2536,7 @@ export function replaceResponseBatchWithParts(
         }
         : undefined;
     const newMessages = toolCallMessage ? [...sequenced, toolCallMessage] : sequenced;
+    carryUserReactions(batchMessages, newMessages);
 
     _messagesCache.splice(insertIdx, 0, ...newMessages);
     dbPutMessages(newMessages);
@@ -2194,8 +2610,9 @@ export function replaceGroupResponseRound(
     _messagesCache = _messagesCache.filter(m => !deletedIds.includes(m.id));
     dbDeleteMessagesByIds(deletedIds);
 
+    const carriedMessages = carryAvatarChangeNotices(sessionId, roundMessages, messages, undefined, firstMessage);
     const baseTime = new Date(firstMessage.createdAt).getTime();
-    const newMessages: ChatMessage[] = messages.map((msg, index) => ({
+    const newMessages: ChatMessage[] = carriedMessages.map((msg, index) => ({
         id: createMessageId(),
         sessionId,
         role: firstMessage.role,
@@ -2221,6 +2638,7 @@ export function replaceGroupResponseRound(
         senderCharacterId: msg.senderCharacterId,
         senderName: msg.senderName,
     }));
+    carryUserReactions(roundMessages, newMessages);
 
     _messagesCache.splice(insertIdx, 0, ...newMessages);
     dbPutMessages(newMessages);

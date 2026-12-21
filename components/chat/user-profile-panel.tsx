@@ -16,7 +16,7 @@ import { getApiLogs, clearApiLogs, type DebugInfo } from "@/lib/chat-engine";
 import type { FollowUpConfig } from "@/lib/settings-storage";
 import { PageShell } from "@/components/ui/page-shell";
 import { CHAT_APP_CSS_EXAMPLE } from "@/lib/css-examples";
-import { Toggle } from "@/components/ui/form";
+import { Input, Toggle } from "@/components/ui/form";
 import { StickerManager } from "./sticker-manager";
 import { ChatPluginManager } from "./chat-plugin-manager";
 import { ChatPluginPageBoundary } from "./chat-plugin-page-boundary";
@@ -35,8 +35,11 @@ import { loadTimedWakeSchedules, makeTimedWakeId, removeTimedWakeSchedule, saveT
 import { IDLE_RECONNECT_MAX_CONSECUTIVE, loadIdleReconnectRules, removeIdleReconnectRule, upsertIdleReconnectRule, type IdleReconnectRule } from "@/lib/idle-reconnect-storage";
 import { addChatContact, createOrGetSession } from "@/lib/chat-storage";
 import { kvGet, kvSet, kvRemove } from "@/lib/kv-db";
+import { USER_THOUGHT_PEEK_TAG, formatUserThought, loadUserThoughtPrompts, saveUserThoughtPrompts, userThoughtLabel } from "@/lib/user-thought";
 import { formatWalletAmount, getWalletBalance, loadWalletState, WALLET_UPDATED_EVENT } from "@/lib/wallet-storage";
 import { ChatFallbackAvatar } from "./chat-fallback-avatar";
+import { loadChatHomeNickname, saveChatHomeNickname } from "@/lib/moments-display-name";
+import { ThoughtBubbleIcon } from "./thought-bubble-icon";
 import {
     Loader2,
     Bell,
@@ -156,9 +159,13 @@ export function UserProfilePanel({ onClose, className }: UserProfilePanelProps) 
     const [showStickerManager, setShowStickerManager] = useState(false);
     const [showPluginManager, setShowPluginManager] = useState(false);
     const [showCSSEditor, setShowCSSEditor] = useState(false);
+    const [showThoughtPrompts, setShowThoughtPrompts] = useState(false);
     const [showMomentsSettings, setShowMomentsSettings] = useState(false);
     const [showWalletPanel, setShowWalletPanel] = useState(false);
     const [identity, setIdentity] = useState<UserIdentity | null>(null);
+    // 主页网名：点名字设置；设了就在这里显示它，朋友圈开了「朋友圈显示网名」时顶上也用它
+    const [homeNickname, setHomeNickname] = useState(() => loadChatHomeNickname());
+    const [homeNicknameDraft, setHomeNicknameDraft] = useState<string | null>(null);
     const [notifEnabled, setNotifEnabled] = useState(false);
     const [notifHint, setNotifHint] = useState<string | null>(null);
     const [notifChecking, setNotifChecking] = useState(false);
@@ -272,6 +279,9 @@ export function UserProfilePanel({ onClose, className }: UserProfilePanelProps) 
     if (showCSSEditor) {
         return <ChatCSSEditor onBack={() => { setShowCSSEditor(false); }} />;
     }
+    if (showThoughtPrompts) {
+        return <UserThoughtPromptEditor title={userThoughtLabel(identity?.name)} onBack={() => { setShowThoughtPrompts(false); }} />;
+    }
     if (showStickerManager) {
         return <StickerManager onBack={() => { window.dispatchEvent(new CustomEvent("chat-hide-tabbar", { detail: false })); setShowStickerManager(false); }} />;
     }
@@ -342,7 +352,14 @@ export function UserProfilePanel({ onClose, className }: UserProfilePanelProps) 
                         <div className="flex flex-col flex-1 justify-center gap-2">
                             {/* Top Row: Name and Identity Badge */}
                             <div className="flex items-center justify-between w-full mb-0.5">
-                                <div className="ts-22 font-bold text-[var(--c-text-title)] leading-none truncate">{identity?.name || "未设置身份"}</div>
+                                <button
+                                    type="button"
+                                    className="user-profile-name ts-22 font-bold text-[var(--c-text-title)] leading-none truncate bg-transparent border-0 p-0 text-left cursor-pointer"
+                                    onClick={() => setHomeNicknameDraft(homeNickname)}
+                                    aria-label="设置主页网名"
+                                >
+                                    {homeNickname || identity?.name || "未设置身份"}
+                                </button>
                                 <div className="flex items-center gap-1.5 ts-11 font-medium bg-black/5 dark:bg-white/10 px-2 py-0.5 rounded-full shrink-0 text-[var(--c-text)] opacity-80">
                                     <span className="w-1.5 h-1.5 rounded-full bg-blue-400 inline-block" />
                                     手机在线
@@ -462,6 +479,14 @@ export function UserProfilePanel({ onClose, className }: UserProfilePanelProps) 
                     {/* 高级工具 */}
                     <div className="mx-4 bg-[var(--c-card)] rounded-2xl px-4 py-1 flex flex-col"
                          style={{ boxShadow: "0 8px 24px rgba(0,0,0,0.025)" }}>
+                        <button className="flex items-center gap-3 py-3.5 w-full border-b border-[color-mix(in_srgb,var(--c-card-border)_20%,transparent)]" onClick={() => { window.dispatchEvent(new CustomEvent("chat-hide-tabbar", { detail: true })); setShowThoughtPrompts(true); }}>
+                            <ThoughtBubbleIcon size={18} className="text-[var(--c-icon)] opacity-70" strokeWidth={1.25} />
+                            <div className="flex flex-col flex-1 text-left gap-0.5">
+                                <span className="ts-14 font-semibold text-[var(--c-text-title)]">{userThoughtLabel(identity?.name)}</span>
+                                <span className="ts-11 text-[var(--c-text)] opacity-70">自己写给模型的前缀和规则，留空就不发</span>
+                            </div>
+                            <ChevronRight size={16} className="text-[var(--c-icon)] opacity-50" />
+                        </button>
                         <button className="flex items-center gap-3 py-3.5 w-full border-b border-[color-mix(in_srgb,var(--c-card-border)_20%,transparent)]" onClick={() => { window.dispatchEvent(new CustomEvent("chat-hide-tabbar", { detail: true })); setShowPluginManager(true); }}>
                             <Puzzle size={18} className="text-[var(--c-icon)] opacity-70" strokeWidth={1.25}/>
                             <div className="flex flex-col flex-1 text-left gap-0.5">
@@ -482,7 +507,80 @@ export function UserProfilePanel({ onClose, className }: UserProfilePanelProps) 
                     </div>
                 </div>
             </PageShell>
+
+            {/* 主页网名：点上面的名字打开 */}
+            {homeNicknameDraft !== null && (
+                <div className="modal-overlay">
+                    <div className="modal-dialog">
+                        <div className="ts-17 font-semibold text-center text-[var(--c-text)]">主页网名</div>
+                        <Input
+                            type="text"
+                            value={homeNicknameDraft}
+                            onChange={e => setHomeNicknameDraft(e.target.value)}
+                            placeholder={identity?.name || "网名"}
+                        />
+                        <div className="flex gap-3 w-full">
+                            <button onClick={() => setHomeNicknameDraft(null)} className="ui-btn ui-btn-ghost flex-1">取消</button>
+                            <button onClick={() => {
+                                saveChatHomeNickname(homeNicknameDraft);
+                                setHomeNickname(homeNicknameDraft.trim());
+                                setHomeNicknameDraft(null);
+                            }} className="ui-btn ui-btn-success flex-1">保存</button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </>
+    );
+}
+
+
+/* ══════════════════════════════════════════
+   {{user}}思维链的提示词 (sub-page)
+   ══════════════════════════════════════════ */
+function UserThoughtPromptEditor({ title, onBack }: { title: string; onBack: () => void }) {
+    const [prompts, setPrompts] = useState(loadUserThoughtPrompts);
+    const update = (patch: Partial<typeof prompts>) => {
+        const next = { ...prompts, ...patch };
+        setPrompts(next);
+        saveUserThoughtPrompts(next);
+    };
+
+    return (
+        <PageShell title={title} onBack={() => { window.dispatchEvent(new CustomEvent("chat-hide-tabbar", { detail: false })); onBack(); }}>
+            <div className="p-4 flex flex-col gap-3 flex-1">
+                <div className="ts-12 text-[var(--c-text)] opacity-70">
+                    两段都支持 {"{{user}}"}、{"{{char}}"}，改完自动保存。
+                </div>
+                <div className="ts-14 font-semibold text-[var(--c-text-title)]">前缀</div>
+                <div className="ts-12 text-[var(--c-text)] opacity-70">只在角色看的消息里发，放在思维链前面。</div>
+                <textarea
+                    value={prompts.prefix}
+                    onChange={(e) => update({ prefix: e.target.value })}
+                    aria-label="前缀"
+                    placeholder="留空就只有包裹，没有前缀"
+                    className="ui-textarea ts-13 leading-relaxed"
+                    style={{ minHeight: 110, resize: "none", scrollbarWidth: "none" }}
+                />
+                <div className="ts-14 font-semibold text-[var(--c-text-title)]">看不看的规则</div>
+                <div className="ts-12 text-[var(--c-text)] opacity-70">
+                    私聊每轮都发，留空时角色一直不看。App 只认回复里的 <code>{`<${USER_THOUGHT_PEEK_TAG}>yes</${USER_THOUGHT_PEEK_TAG}>`}</code>（下一条看），yes 换成 no 是不看，这个标记不会显示出来。模型不会自己写这个标记，要在这里告诉它。
+                </div>
+                <textarea
+                    value={prompts.decision}
+                    onChange={(e) => update({ decision: e.target.value })}
+                    aria-label="看不看的规则"
+                    placeholder="留空就不发"
+                    className="ui-textarea ts-13 leading-relaxed"
+                    style={{ minHeight: 110, resize: "none", scrollbarWidth: "none" }}
+                />
+                <div className="ts-14 font-semibold text-[var(--c-text-title)]">角色看的时候，模型收到的样子</div>
+                <pre className="ts-12 text-[var(--c-text)] opacity-70 whitespace-pre-wrap break-words m-0">
+                    {formatUserThought("（你写的思维链）", "（你发出去的消息）", prompts.prefix.trim())}
+                </pre>
+                <div className="ts-12 text-[var(--c-text)] opacity-70">角色不看的时候，模型只收到发出去的消息。</div>
+            </div>
+        </PageShell>
     );
 }
 
@@ -1027,6 +1125,32 @@ function InlineMomentsSettings({ onBack }: { onBack: () => void }) {
                 </div>
 
                 <div className="menu-group">
+                    <div className="menu-item">
+                        <ProfileSettingsIcon icon={User} color={CONTENT_APP_ACCENTS.chat} />
+                        <div className="menu-label-group">
+                            <span className="menu-label">朋友圈显示网名</span>
+                            <span className="menu-desc">顶上用主页网名；在角色帖子下用那个聊天里的网名；自己发的可以选用哪个</span>
+                        </div>
+                        <div className="menu-right">
+                            <Toggle
+                                checked={config.showUserNickname}
+                                onChange={checked => update({ showUserNickname: checked })}
+                            />
+                        </div>
+                    </div>
+                    <div className="menu-item">
+                        <ProfileSettingsIcon icon={User} color={BINDING_ACCENTS.identity} />
+                        <div className="menu-label-group">
+                            <span className="menu-label">显示角色备注</span>
+                            <span className="menu-desc">朋友圈里角色的名字显示成聊天里给 TA 的备注；没备注的还是原名</span>
+                        </div>
+                        <div className="menu-right">
+                            <Toggle
+                                checked={config.showCharacterAlias}
+                                onChange={checked => update({ showCharacterAlias: checked })}
+                            />
+                        </div>
+                    </div>
                     <div className="menu-item">
                         <ProfileSettingsIcon icon={MessageSquare} color={CONTENT_APP_ACCENTS.moments} />
                         <div className="menu-label-group">
