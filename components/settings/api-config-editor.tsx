@@ -137,6 +137,7 @@ export function ApiConfigEditorSheet({
     const configId = config?.id ?? "";
     const [fetchedModels, setFetchedModels] = useState<string[] | undefined>(() => fetchedModelsCache.get(configId));
     const [testResult, setTestResult] = useState<TestResult | undefined>(() => testResultCache.get(configId));
+    const [modelQuery, setModelQuery] = useState("");
     const [isFetching, setIsFetching] = useState(false);
     const [isTesting, setIsTesting] = useState(false);
 
@@ -149,7 +150,7 @@ export function ApiConfigEditorSheet({
         setIsFetching(true);
         showResult({ success: false, message: "" });
         try {
-            const names = await fetchModelNames(target);
+            const names = [...new Set((await fetchModelNames(target)).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
             fetchedModelsCache.set(target.id, names);
             setFetchedModels(names);
             showResult({ success: true, message: `成功获取 ${names.length} 个模型` });
@@ -270,6 +271,7 @@ export function ApiConfigEditorSheet({
 
                             <div className="flex flex-col gap-1">
                                 <label className="menu-desc ml-1">默认模型 (Default Model)</label>
+                                {Boolean(fetchedModels?.length) && <input className="ui-input" type="search" placeholder="搜索模型名称" aria-label="搜索模型" value={modelQuery} onChange={e => setModelQuery(e.target.value)} />}
                                 <div className="flex gap-2">
                                     {fetchedModels && fetchedModels.length > 0 ? (
                                         <select
@@ -278,7 +280,8 @@ export function ApiConfigEditorSheet({
                                             className="ui-select flex-1"
                                         >
                                             <option value="">请选择模型...</option>
-                                            {fetchedModels.map(m => (
+                                            {config.defaultModel && !fetchedModels.filter(m => m.toLowerCase().includes(modelQuery.trim().toLowerCase())).includes(config.defaultModel) && <option value={config.defaultModel}>{config.defaultModel}（当前）</option>}
+                                            {fetchedModels.filter(m => m.toLowerCase().includes(modelQuery.trim().toLowerCase())).map(m => (
                                                 <option key={m} value={m}>{m}</option>
                                             ))}
                                         </select>

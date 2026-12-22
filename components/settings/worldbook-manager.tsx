@@ -424,33 +424,27 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
         }
     };
 
-    const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
+        e.target.value = "";
         if (!file) return;
-
-        const reader = new FileReader();
-        reader.onload = (event) => {
-            try {
-                const text = event.target?.result as string;
-                const parsed = parseWorldBookFromJson(text);
-                if (parsed) {
-                    // 在文件夹里导入就放进这个文件夹
-                    if (currentFolderId) parsed.folderId = currentFolderId;
-                    persist([parsed, ...books]);
-                    setActiveBookId(parsed.id);
-                } else {
-                    setImportError("无法解析世界书文件，格式不正确。");
-                }
-            } catch (e) {
-                if (e instanceof Error && e.message === UNSUPPORTED_IMPORT_FORMAT) {
-                    setImportError("不支持该世界书格式");
-                } else {
-                    setImportError("无法解析世界书文件，格式不正确。");
-                }
-            }
-        };
-        reader.readAsText(file);
-        if (fileInputRef.current) fileInputRef.current.value = "";
+        try {
+            let text = "";
+            if (/\.docx$/i.test(file.name)) {
+                const { readDocumentSections } = await import("@/lib/document-import");
+                const sections = await readDocumentSections(file, file.name);
+                text = JSON.stringify({ name: file.name.replace(/\.docx$/i, ""), entries: sections.map(section => ({ comment: section.name, content: section.content, constant: true, disable: true })) });
+            } else text = await file.text();
+            const parsed = parseWorldBookFromJson(text);
+            if (!parsed) throw new Error("未找到可导入条目");
+            if (/\.docx$/i.test(file.name) && !parsed.entries.length) throw new Error("文档没有可导入的正文");
+            if (currentFolderId) parsed.folderId = currentFolderId;
+            persist([parsed, ...books]);
+            setActiveBookId(parsed.id);
+            setImportError(null);
+        } catch (error) {
+            setImportError(error instanceof Error ? error.message : "无法解析世界书文件");
+        }
     };
 
     const handleExport = async (book: WorldBookConfig) => {
@@ -669,7 +663,7 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
 
     return (
         <div ref={wbContainerRef} className="flex flex-col gap-5 h-full">
-            <input type="file" accept=".json" className="hidden" ref={fileInputRef} onChange={handleImport} />
+            <input type="file" accept=".json,.docx" className="hidden" ref={fileInputRef} onChange={handleImport} />
             <input type="file" accept=".json" className="hidden" ref={entryFileInputRef} onChange={handleEntryImportFile} />
             {viewMode === "list" ? (
                 currentFolder ? (

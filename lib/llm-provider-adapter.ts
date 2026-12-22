@@ -48,7 +48,7 @@ export type LlmParsedResponse = {
     reasoning?: string;
     openRouterReasoningDetails?: unknown[];
     toolCalls: LlmToolCall[];
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cached_tokens?: number; cache_write_tokens?: number };
     raw: unknown;
 };
 
@@ -529,7 +529,10 @@ function buildOpenAICompatibleRequest(
     ) {
         body.max_tokens = Math.floor(options.maxTokens);
     }
-    if (options.stream) body.stream = true;
+    if (options.stream) {
+        body.stream = true;
+        if (config.provider === "OpenAI" && !config.baseUrl) body.stream_options = { include_usage: true };
+    }
     if (options.tools?.length) {
         body.tools = options.tools.map((tool) => ({
             type: "function",
@@ -581,7 +584,14 @@ function buildAnthropicRequest(
     if (enabled.has("temperature")) body.temperature = preset?.temperature ?? 0.8;
     if (preset && enabled.has("top_p")) body.top_p = preset.top_p ?? 1;
     if (enabled.has("top_k")) body.top_k = preset?.top_k ?? 0;
-    if (system) body.system = system;
+    if (system) {
+        const dynamic = system.indexOf("时间背景（仅在话题相关时参考）：");
+        const stable = dynamic > 0 ? system.slice(0, dynamic) : "";
+        // Avoid caching tiny prompts and keep relay compatibility.
+        body.system = isNativeAnthropicApi(config) && stable.length >= 4096
+            ? [{ type: "text", text: stable, cache_control: { type: "ephemeral" } }, { type: "text", text: system.slice(dynamic) }]
+            : system;
+    }
     if (options.stream) body.stream = true;
     if (options.tools?.length) {
         body.tools = options.tools.map((tool) => ({
@@ -750,7 +760,7 @@ function parseOpenAICompatibleResponse(data: unknown): LlmParsedResponse {
         reasoning: String(message?.reasoning_content ?? message?.reasoning ?? message?.thinking ?? ""),
         openRouterReasoningDetails,
         toolCalls,
-        usage: d.usage,
+        usage: d.usage ? { ...d.usage, cached_tokens: (d.usage as any).prompt_tokens_details?.cached_tokens ?? (d.usage as any).prompt_cache_hit_tokens } : undefined,
         raw: data,
     };
 }
@@ -784,7 +794,7 @@ function parseOpenAIToolCall(value: unknown): LlmToolCall {
 }
 
 function parseAnthropicResponse(data: unknown): LlmParsedResponse {
-    const d = data as { content?: unknown[]; usage?: { input_tokens?: number; output_tokens?: number } };
+    const d = data as { content?: unknown[]; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } };
     const blocks = Array.isArray(d.content) ? d.content : [];
     let content = "";
     let reasoning = "";
@@ -806,16 +816,18 @@ function parseAnthropicResponse(data: unknown): LlmParsedResponse {
         reasoning,
         toolCalls,
         usage: d.usage ? {
-            prompt_tokens: d.usage.input_tokens,
+            prompt_tokens: (d.usage.input_tokens ?? 0) + (d.usage.cache_read_input_tokens ?? 0) + (d.usage.cache_creation_input_tokens ?? 0),
+            cached_tokens: d.usage.cache_read_input_tokens,
+            cache_write_tokens: d.usage.cache_creation_input_tokens,
             completion_tokens: d.usage.output_tokens,
-            total_tokens: (d.usage.input_tokens ?? 0) + (d.usage.output_tokens ?? 0),
+            total_tokens: (d.usage.input_tokens ?? 0) + (d.usage.output_tokens ?? 0) + (d.usage.cache_read_input_tokens ?? 0) + (d.usage.cache_creation_input_tokens ?? 0),
         } : undefined,
         raw: data,
     };
 }
 
 function parseGeminiResponse(data: unknown): LlmParsedResponse {
-    const d = data as { candidates?: Array<{ content?: { parts?: unknown[] } }>; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number } };
+    const d = data as { candidates?: Array<{ content?: { parts?: unknown[] } }>; usageMetadata?: { cachedContentTokenCount?: number; promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number } };
     const parts = d.candidates?.[0]?.content?.parts || [];
     let content = "";
     let reasoning = "";
@@ -842,6 +854,7 @@ function parseGeminiResponse(data: unknown): LlmParsedResponse {
         toolCalls,
         usage: d.usageMetadata ? {
             prompt_tokens: d.usageMetadata.promptTokenCount,
+            cached_tokens: d.usageMetadata.cachedContentTokenCount,
             completion_tokens: d.usageMetadata.candidatesTokenCount,
             total_tokens: d.usageMetadata.totalTokenCount,
         } : undefined,

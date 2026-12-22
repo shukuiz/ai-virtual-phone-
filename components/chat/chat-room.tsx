@@ -521,7 +521,7 @@ type PendingMessageJump = {
 };
 
 const TRANSIENT_MESSAGE_PREFIX = "ui-transient-";
-type RichModalKind = "photo" | "text_photo" | "red_packet" | "transfer" | "location" | "transfer_target" | "voice_msg" | "gift" | "system_instruction";
+type RichModalKind = "file" | "photo" | "text_photo" | "red_packet" | "transfer" | "location" | "transfer_target" | "voice_msg" | "gift" | "system_instruction";
 type ChatTextInputHandle = {
     appendText: (text: string, options?: { focus?: boolean }) => void;
     clear: () => void;
@@ -819,6 +819,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     // 却要遍历全部内置贴纸并解析自定义贴纸包，白白拖慢第一个字的响应。
     const suggestEnabled = !fanwaiMode && !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length >= 2;
     const plusMenuItems = [
+        { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5"><path d="M14 2H5v20h14V7z M14 2v5h5 M8 12h8 M8 16h8"/></svg>, label: "文件", onClick: () => onOpenRichModal("file") },
         // 「表情」：默认藏着（输入栏本来就有表情按钮）；给美化主题用，比如把表情收进「更多」
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" y1="9" x2="9.01" y2="9" /><line x1="15" y1="9" x2="15.01" y2="9" /></svg>, label: "表情", themeOnly: true, onClick: onToggleEmojiPanel },
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>, label: "照片墙", onClick: () => onOpenRichModal("photo") },
@@ -4004,6 +4005,25 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         setMessages(prev => [...prev, newMsg]);
         setPendingGenerate(true);
         return true;
+    };
+
+    const sendChatFile = async (file: File) => {
+        if (file.size > 20 * 1024 * 1024) { showChatToast("文件不能超过 20 MB"); return; }
+        try {
+            const { storeMediaBlob } = await import("@/lib/media-cache-storage");
+            const type = file.type.startsWith("image/") ? "image" : file.type.startsWith("audio/") ? "audio" : file.type.startsWith("video/") ? "video" : "file";
+            let fileText = "";
+            if (/\.pdf$/i.test(file.name)) {
+                const { extractPdfText } = await import("@/lib/pdf-document");
+                fileText = await extractPdfText(file).catch(() => "");
+            } else if (/\.(docx|xlsx|zip|txt|md|csv|json|js|ts|py|html|xml|css|log)$/i.test(file.name)) {
+                const { readDocumentSections } = await import("@/lib/document-import");
+                fileText = (await readDocumentSections(file, file.name)).map(section => section.content).join("\n\n").slice(0, 24000);
+            }
+            const url = await storeMediaBlob(file, file.type || "application/octet-stream", type);
+            sendRichMessage("media_file", { fileType: type, fileName: file.name, fileText }, file.name, url);
+        } catch { showChatToast("文件读取失败"); }
+        finally { setRichModal(null); }
     };
 
     const sendSystemInstruction = (content: string): boolean => {
@@ -7744,6 +7764,10 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     onClose={() => setRichModal(null)}
                 />
             )}
+            {richModal === "file" && <ContentDialog title="发送文件" confirmLabel="关闭" onConfirm={() => setRichModal(null)} onCancel={() => setRichModal(null)}>
+                <input className="ui-input" type="file" aria-label="选择文件" onChange={e => { const file = e.target.files?.[0]; if (file) void sendChatFile(file); }} />
+            </ContentDialog>}
+
             {richModal === "text_photo" && (
                 <TextPhotoModal
                     onSend={(text) => { setRichModal(null); sendRichMessage("image", { label: text }); }}

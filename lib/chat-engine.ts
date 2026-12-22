@@ -56,7 +56,7 @@ import {
     type LlmToolDefinition,
 } from "./llm-provider-adapter";
 import { setDebugPromptSnapshot, type DebugPromptSnapshot } from "./debug-store";
-import { extractFinishReason } from "./api-helpers";
+import { extractFinishReason, extractUsage } from "./api-helpers";
 import { fetchLlmPayload } from "./llm-http";
 import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
@@ -747,18 +747,26 @@ function emptyResponseDetails(data: unknown): {
     return { finishReason, blockReason, safetyRatings, message };
 }
 
+function mergeStreamUsage(previous: ReturnType<typeof extractUsage>, data: unknown): ReturnType<typeof extractUsage> {
+    if (!data || typeof data !== "object") return previous;
+    const usage = extractUsage(data as Record<string, unknown>);
+    if (!usage) return previous;
+    return { ...previous, ...Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== undefined)) };
+}
+
 async function readSseStream(
     response: Response,
     providerKind: ChatCompletionStreamResult["providerKind"],
     callbacks?: ChatCompletionStreamCallbacks,
     stripTimestamps = true,
-): Promise<{ content: string; rawResponse: string }> {
+): Promise<{ content: string; rawResponse: string; usage?: ReturnType<typeof extractUsage> }> {
     if (!response.body) throw new ChatEngineError("流式响应没有 body。");
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     let content = "";
     let rawResponse = "";
+    let usage: ReturnType<typeof extractUsage>;
     // 时间戳剥离器会一直扣住流尾巴的 64 个字符等括号闭合，流结束才吐出来。
     // 要求"所见即模型所写"的调用方（独家特调）把它整个关掉：增量来一个字出一个字，
     // 否则模型在末尾写机括标记行（〔记〕这类）时，整行都压在扣留窗里，看起来像卡死。
@@ -769,6 +777,7 @@ async function readSseStream(
     // 容错解析：中转把长 JSON 行切开时做碎片重组，不再静默丢增量（见 sse-json.ts）
     const sseParser = createSseJsonParser();
     const handleParsed = async (parsed: unknown) => {
+        usage = mergeStreamUsage(usage, parsed);
         const parts = parseProviderStreamDelta(providerKind, parsed);
         if (parts.reasoning) {
             await callbacks?.onReasoningDelta?.(parts.reasoning);
@@ -811,7 +820,7 @@ async function readSseStream(
         content += finalContent;
         await callbacks?.onDelta?.(finalContent);
     }
-    return { content, rawResponse };
+    return { content, rawResponse, usage };
 }
 
 export async function sendLLMStreamRequest(
@@ -887,7 +896,7 @@ export async function sendLLMStreamRequest(
                 await (pluginCallbacks ?? callbacks)?.onReasoningDelta?.(text);
             },
         };
-        const { content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip);
+        const { content: streamedContent, rawResponse, usage } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip);
         if (!streamedContent.trim()) {
             throw new ChatEngineError("流式响应没有解析到文本增量。");
         }
@@ -911,6 +920,7 @@ export async function sendLLMStreamRequest(
             messages: sanitizedMessages,
             rawResponse: rawOutput,
             reasoning: streamedReasoning.trim() || undefined,
+            usage,
         });
 
         if (!options?.skipOutputRegex) {
@@ -1128,7 +1138,7 @@ export type LLMToolRequestResult = {
     truncatedToolCalls?: string[];
     rawResponse: string;
     providerKind: LlmProviderKind;
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cached_tokens?: number; cache_write_tokens?: number };
 };
 
 type StreamToolCallDraft = {
@@ -1211,6 +1221,7 @@ export async function sendLLMToolStreamRequest(
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
     let rawResponse = "";
+    let usage: ReturnType<typeof extractUsage>;
     let content = "";
     let reasoning = "";
     const contentStripper = createStreamingTimestampStripper();
@@ -1234,6 +1245,7 @@ export async function sendLLMToolStreamRequest(
         const sseParser = createSseJsonParser();
         const handleParsedDelta = async (data: unknown) => {
             {
+                    usage = mergeStreamUsage(usage, data);
                     const delta = parseProviderStreamDelta(request.providerKind, data);
                     if (delta.reasoning) {
                         reasoning += delta.reasoning;
@@ -1310,6 +1322,7 @@ export async function sendLLMToolStreamRequest(
             messages: sanitizedMessages,
             rawResponse: logEntryRaw,
             reasoning: reasoning || undefined,
+            usage,
         });
 
         if (!content && toolCalls.length === 0 && truncatedNames.length === 0) {
@@ -1323,6 +1336,7 @@ export async function sendLLMToolStreamRequest(
             toolCalls,
             truncatedToolCalls: truncatedNames.length ? truncatedNames : undefined,
             rawResponse: logEntryRaw,
+            usage,
             providerKind: request.providerKind,
         };
     } catch (error: unknown) {

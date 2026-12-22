@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from "react";
 import { loadStickerPacksForCharacters, resolvePackStickerMap, type StickerPack } from "@/lib/custom-sticker-storage";
 import { BUILTIN_SCREEN_EFFECTS, loadBuiltinScreenEffectSettings } from "@/lib/chat-screen-effects";
 import { isWhiteGlyphEmoji, stripEmojiVariation } from "@/lib/chat-reactions";
+import KAOMOJI from "@/data/kaomoji.json";
 import { getEmojiCategories } from "@/lib/emoji-support";
 
 // ── 表情库 ─────────────────────────────
@@ -35,6 +36,9 @@ export function EmojiPanel({ onSelect, onEffectSend, highlighted }: EmojiPanelPr
     const highlightKeys = new Set((highlighted || []).map(stripEmojiVariation));
     const categories = useMemo(() => [{ name: "常用", emojis: COMMON_EMOJIS }, ...getEmojiCategories()], []);
     const [emojiCategory, setEmojiCategory] = useState(0);
+    const kaomojiCategoryIndex = categories.length + 1;
+    const [kaomojiGroup, setKaomojiGroup] = useState<keyof typeof KAOMOJI>("可爱");
+    const kaomoji = KAOMOJI[kaomojiGroup];
     // 特效栏只显示启用中的内置特效；面板挂载时读取一次即可
     const [enabledEffects] = useState(() => {
         if (!onEffectSend) return [];
@@ -54,6 +58,7 @@ export function EmojiPanel({ onSelect, onEffectSend, highlighted }: EmojiPanelPr
                         {...(emojiCategory === effectCategoryIndex ? { "data-active": "" } : {})}
                     >特效</button>
                 )}
+                <button onClick={() => setEmojiCategory(kaomojiCategoryIndex)} className="emoji-category-pill" {...(emojiCategory === kaomojiCategoryIndex ? { "data-active": "" } : {})}>颜文字</button>
                 {categories.map((cat, i) => (
                     <button
                         key={i}
@@ -63,7 +68,16 @@ export function EmojiPanel({ onSelect, onEffectSend, highlighted }: EmojiPanelPr
                     >{cat.name}</button>
                 ))}
             </div>
-            {emojiCategory === effectCategoryIndex && showEffectTab ? (
+            {emojiCategory === kaomojiCategoryIndex ? (
+                <div className="flex-1 min-h-0 flex flex-col">
+                    <div className="flex gap-1 px-2 py-1 overflow-x-auto shrink-0 hide-scrollbar">
+                        {Object.keys(KAOMOJI).map(group => <button key={group} className="emoji-category-pill" {...(group === kaomojiGroup ? { "data-active": "" } : {})} onClick={() => setKaomojiGroup(group as keyof typeof KAOMOJI)}>{group}</button>)}
+                    </div>
+                    <div className="flex-1 overflow-auto px-2 py-1 grid grid-cols-3 gap-2 content-start hide-scrollbar">
+                        {kaomoji.map(face => <button key={face} className="emoji-panel-item p-2 text-sm break-all" onClick={() => onSelect(face)}>{face}</button>)}
+                    </div>
+                </div>
+            ) : emojiCategory === effectCategoryIndex && showEffectTab ? (
                 <div className="flex-1 overflow-auto px-2 py-1 grid grid-cols-4 gap-1.5 content-start hide-scrollbar">
                     {enabledEffects.map(effect => (
                         <button

@@ -232,6 +232,9 @@ export function loadNativeTimeline(
                     msg.mediaData.adminMuteMinutes,
                 );
             }
+            else if (msg.mediaType === "media_file" && msg.mediaData?.fileText) {
+                content = "[附件：" + (msg.mediaData.fileName || "文件") + "]\n" + msg.mediaData.fileText;
+            }
             // Represent rich media as text when content is empty
             else if (!content && msg.mediaType) {
                 if (msg.mediaType === "sticker") content = `[表情包:${msg.mediaData?.label || "贴纸"}]`;
@@ -402,6 +405,9 @@ export function loadNativeTimeline(
                 }
             }
 
+            if (msg.mediaType === "media_file" && msg.mediaData?.fileText) {
+                content = "[附件：" + (msg.mediaData.fileName || "文件") + "]\n" + msg.mediaData.fileText;
+            }
             content = attachUserThought(msg, content);
             if (!content.trim()) continue;
             if (msg.role === "assistant" && msg.userReaction) content += `（${formatUserReactionNote(userName, msg.userReaction).replace("上面", "")}）`;

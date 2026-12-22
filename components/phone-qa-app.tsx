@@ -1,5 +1,7 @@
 "use client";
 
+import { loadCharacters } from "@/lib/character-storage";
+import { readQaMemoryBinding, writeQaMemoryBinding, type QaMemoryBinding } from "@/lib/qa-character-memory";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -557,6 +559,8 @@ function QaSessionDrawer({
 // ── 工坊配置面板 ─────────────────────────────────────
 
 function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?: (msg: string) => void }) {
+  const [memoryBinding, setMemoryBinding] = useState(readQaMemoryBinding);
+  const [characters] = useState(loadCharacters);
   const [budget, setBudget] = useState(() => String(getQaContextBudgetChars()));
   const [pageChars, setPageChars] = useState(() => String(getQaPageChars()));
   const [maxRounds, setMaxRounds] = useState(() => String(getQaMaxRounds()));
@@ -589,6 +593,7 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
       onNotice?.(`单次最大输出 token 需留空或为 ${QA_MAX_OUTPUT_TOKENS_MIN.toLocaleString()} - ${QA_MAX_OUTPUT_TOKENS_MAX.toLocaleString()} 之间的数字。`);
       return;
     }
+    writeQaMemoryBinding(memoryBinding);
     setQaContextBudgetChars(parsed);
     setQaPageChars(parsedPage);
     setQaMaxRounds(parsedRounds);
@@ -599,6 +604,9 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
   };
 
   const reset = () => {
+    const disabled: QaMemoryBinding = { mode: "off", characterId: "" };
+    setMemoryBinding(disabled);
+    writeQaMemoryBinding(disabled);
     setQaContextBudgetChars(null);
     setQaPageChars(null);
     setQaMaxRounds(null);
@@ -614,6 +622,16 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
     <div className="qa-devnotice-backdrop" onClick={onClose}>
       <div className="qa-devnotice" role="dialog" aria-label="工坊配置" onClick={(e) => e.stopPropagation()}>
         <div className="qa-devnotice-title">工坊配置</div>
+        <label className="qa-settings-field"><span>角色记忆</span>
+          <select className="ui-select" value={memoryBinding.characterId} onChange={e => setMemoryBinding({ characterId: e.target.value, mode: e.target.value ? "read" : "off" })}>
+            <option value="">不关联角色</option>{characters.map(char => <option key={char.id} value={char.id}>{char.name}</option>)}
+          </select>
+        </label>
+        {memoryBinding.characterId && <label className="qa-settings-field"><span>互通方式</span>
+          <select className="ui-select" value={memoryBinding.mode} onChange={e => setMemoryBinding(prev => ({ ...prev, mode: e.target.value as QaMemoryBinding["mode"] }))}>
+            <option value="off">关闭</option><option value="read">只读取角色记忆</option><option value="shared">双向共享（会保存小坊对话）</option>
+          </select></label>}
+        <div className="qa-settings-hint">双向模式会把用户与小坊的文字对话写入所选角色记忆，请勿在此模式下输入密钥或隐私信息。</div>
         <label className="qa-settings-field">
           <span>上下文预算（字符）</span>
           <input
@@ -1660,7 +1678,7 @@ function QaApiLogSheet({ onClose, onNotice }: { onClose: () => void; onNotice?: 
                             {log.model ? `Model: ${log.model}` : ""}
                             {log.model && log.messages.length ? " · " : ""}
                             {log.messages.length} 条消息
-                            {log.usage ? ` · Tokens: ${log.usage.prompt_tokens ?? "—"} / ${log.usage.completion_tokens ?? "—"} / ${log.usage.total_tokens ?? "—"}` : ""}
+                            {log.usage ? ` · Tokens: ${log.usage.prompt_tokens ?? "—"} / ${log.usage.completion_tokens ?? "—"} / ${log.usage.total_tokens ?? "—"} · 缓存读 ${log.usage.cached_tokens ?? "—"} / 写 ${log.usage.cache_write_tokens ?? "—"}` : ""}
                           </span>
                         </div>
                         <ChevronRight size={15} className={isOpen ? "qa-log-chevron-open" : ""} />
