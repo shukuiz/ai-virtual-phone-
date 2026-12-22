@@ -875,7 +875,7 @@ function ApiLogViewer({ onBack }: { onBack: () => void }) {
                                                 <div className="menu-desc mt-1 flex gap-3 flex-wrap">
                                                     {log.model && <span>Model: {log.model}</span>}
                                                     {log.usage && (
-                                                        <span>Tokens: {log.usage.prompt_tokens ?? "—"} / {log.usage.completion_tokens ?? "—"} / {log.usage.total_tokens ?? "—"}</span>
+                                                        <span>Tokens: {log.usage.prompt_tokens ?? "—"} / {log.usage.completion_tokens ?? "—"} / {log.usage.total_tokens ?? "—"} · 缓存读 {log.usage.cached_tokens ?? "—"} / 写 {log.usage.cache_write_tokens ?? "—"}</span>
                                                     )}
                                                 </div>
                                             </div>

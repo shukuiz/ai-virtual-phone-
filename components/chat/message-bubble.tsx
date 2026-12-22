@@ -9,6 +9,7 @@ import { resolveContactCard } from "@/lib/contact-card";
 import { loadCharacters } from "@/lib/character-storage";
 import { CHAT_OPEN_SESSION_EVENT, dispatchOpenAddContact } from "@/lib/chat-notification-events";
 import { ContactCardGenerateFlow } from "@/components/chat/contact-card-generate-flow";
+import { PdfFilePreview } from "./pdf-file-preview";
 import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { findStickerByName } from "@/lib/sticker-data";
 import { splitBilingualText } from "@/lib/bilingual-text";
@@ -1967,6 +1968,8 @@ function MediaFileBubble({
     const title = msg.mediaData?.fileName || msg.content || "";
     const [resolvedUrl, setResolvedUrl] = useState<string>(isMediaStoreRef(rawUrl) ? "" : rawUrl);
     const [expired, setExpired] = useState(false);
+    const [previewText, setPreviewText] = useState<string | null>(null);
+    const [pdfPreview, setPdfPreview] = useState(false);
     const audioRef = useRef<HTMLAudioElement>(null);
     const [playing, setPlaying] = useState(false);
     const [progress, setProgress] = useState(0);
@@ -2209,6 +2212,18 @@ function MediaFileBubble({
             <div className="chat-media-file-card chat-media-file-generic" onClick={(e) => {
                 e.stopPropagation();
                 if (!url) return;
+                if (/\.pdf$/i.test(title)) { setPdfPreview(true); return; }
+                if (msg.mediaData?.fileText) { setPreviewText(msg.mediaData.fileText); return; }
+                if (/\.(txt|md|csv|json|js|ts|py|html|xml|css|log|docx|xlsx|zip)$/i.test(title)) {
+                    void (async () => {
+                        try {
+                            const blob = await (await fetch(url)).blob();
+                            const { readDocumentSections } = await import("@/lib/document-import");
+                            setPreviewText((await readDocumentSections(blob, title)).map(section => section.content).join("\n\n"));
+                        } catch { setPreviewText("无法读取此文件，请下载查看。"); }
+                    })();
+                    return;
+                }
                 // 与右侧保存按钮同路：iOS 走系统分享卡，其余平台常规下载（window.open 在 iOS 上会跳浏览器）
                 void (async () => {
                     const { downloadUrl } = await import("@/lib/download-utils");
@@ -2221,6 +2236,18 @@ function MediaFileBubble({
                 <span className="chat-media-file-title">{title}</span>
             </div>
             {url && <MediaSaveButton url={url} filename={ensureExtension(title, "file")} />}
+            {pdfPreview && <div role="dialog" className="modal-overlay" onClick={e => { e.stopPropagation(); setPdfPreview(false); }}>
+                <div className="modal-dialog" onClick={e => e.stopPropagation()}><div className="modal-body">
+                    <strong>{title}</strong><PdfFilePreview url={url} />
+                    <button className="ui-btn" onClick={() => setPdfPreview(false)}>关闭</button>
+                </div></div>
+            </div>}
+            {previewText !== null && <div role="dialog" className="modal-overlay" onClick={e => { e.stopPropagation(); setPreviewText(null); }}>
+                <div className="modal-dialog" onClick={e => e.stopPropagation()}><div className="modal-body">
+                    <strong>{title}</strong><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "60vh", overflow: "auto" }}>{previewText}</pre>
+                    <button className="ui-btn" onClick={() => setPreviewText(null)}>关闭</button>
+                </div></div>
+            </div>}
         </div>
     );
 }

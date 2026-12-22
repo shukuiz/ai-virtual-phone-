@@ -1,3 +1,4 @@
+import { readQaMemoryBinding, readQaBoundMemories, writeQaBoundMemory } from "./qa-character-memory";
 import { callQaAgent, compactQaContext, formatQaErrorMessage, type QaContextEntry } from "./qa-agent-engine";
 import { QA_TOOLS, formatQaToolSubtitle, type QaCreatedContent, type QaProposedCommit } from "./qa-agent-tools";
 import { loadQaGithubConfig } from "./qa-github";
@@ -643,7 +644,10 @@ export async function sendQaMessage(
         const contextForTurn = sessionContext(sessions.find((s) => s.id === sessionId) ?? session);
 
         const autoCommit = loadQaGithubConfig()?.writeMode === "auto";
+        const binding = readQaMemoryBinding();
+        const characterMemory = await readQaBoundMemories(binding).catch(() => "");
         await callQaAgent(history, {
+            characterMemory,
             signal: controller.signal,
             autoCommit,
             context: contextForTurn,
@@ -767,6 +771,7 @@ export async function sendQaMessage(
             },
             { force: true },
         );
+        if (!controller.signal.aborted && !options?.silentUser) await writeQaBoundMemory(binding, trimmed, streamedContent).catch(() => {});
         // 全自动模式下提交已在工具内完成（commitNow）；这里只兜底处理提交失败留下的待办提案
         if (autoCommit && stagedCommit?.status === "pending" && !stagedCommit.error) {
             await applyQaCommit(assistantMsg.id);

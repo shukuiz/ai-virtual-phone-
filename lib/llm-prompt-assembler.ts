@@ -938,7 +938,17 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
             }
 
             // Expand macros in prompt content
-            let content = engine.expand(p.content);
+            let source = p.content;
+            if (["chat_output_format", "group_chat_format"].includes(p.identifier) && source.includes("{{timeContext}}")) {
+                // Keep stable format instructions intact; contextual time sits before history.
+                source = source.replace(/^[ \t]*(?:【时间】)?\{\{timeContext\}\}[ \t]*$/gm, "").replaceAll("{{timeContext}}", "见时间背景");
+                if (engine.timeContext) blocks.push({
+                    text: "时间背景（仅在话题相关时参考）："+ engine.timeContext,
+                    role: "system", depth: beforeHistoryDepth, order: 998, marker: "timeContext",
+                });
+                source = source.replace("- **Timing**: Your reply must strictly match the social logic and daily rhythm from the current time context above. For example, late at night you should not ask \"Have you had lunch yet?\".", "- **Timing**: Refer to the time context only when relevant to the conversation.");
+            }
+            let content = engine.expand(source);
             content = postProcessTrim(content).trim();
             if (!content) continue;
 
@@ -1345,7 +1355,7 @@ export function formatRichMediaForHistory(msg: ChatMessage, userName: string, ch
             if (d?.fileType === "image" && isImageGenerationMediaMessage(msg)) {
                 return formatImageGenerationDirective(msg);
             }
-            return msg.content;
+            return d?.fileText ? "[附件：" + (d.fileName || msg.content) + "]\n" + d.fileText : msg.content;
         case "audio":
             return `[语音条:${d?.label ?? "语音消息"}]`;
         case "location":
@@ -2219,7 +2229,17 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
                 continue;
             }
 
-            let content = groupEngine.expand(p.content);
+            let source = p.content;
+            if (["chat_output_format", "group_chat_format"].includes(p.identifier) && source.includes("{{timeContext}}")) {
+                // Keep stable format instructions intact; contextual time sits before history.
+                source = source.replace(/^[ \t]*(?:【时间】)?\{\{timeContext\}\}[ \t]*$/gm, "").replaceAll("{{timeContext}}", "见时间背景");
+                if (groupEngine.timeContext) blocks.push({
+                    text: "时间背景（仅在话题相关时参考）："+ groupEngine.timeContext,
+                    role: "system", depth: beforeHistoryDepth, order: 998, marker: "timeContext",
+                });
+                source = source.replace("- **Timing**: Your reply must strictly match the social logic and daily rhythm from the current time context above. For example, late at night you should not ask \"Have you had lunch yet?\".", "- **Timing**: Refer to the time context only when relevant to the conversation.");
+            }
+            let content = groupEngine.expand(source);
             content = postProcessTrim(content).trim();
             if (!content) continue;
 

@@ -386,7 +386,9 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             const isPng = file.type === "image/png" || /\.png$/i.test(file.name);
             const materials = isPng
                 ? parseMixMaterialsFromPng(await file.arrayBuffer())
-                : parseMixMaterialsFromJson(await file.text());
+                : parseMixMaterialsFromJson(/\.m?js$/i.test(file.name)
+                    ? JSON.stringify({ name: file.name.replace(/\.m?js$/i, ""), script: await file.text() })
+                    : await file.text());
             // 一件都认不出时解析函数自己会抛错，所以走到这里 materials 一定非空
             const picked = materials.find((m) => m.kind === editor.kind);
             if (!picked) {
@@ -1755,7 +1757,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             <input
                 ref={importFileRef}
                 type="file"
-                accept="application/json,.json,image/png,.png"
+                accept="application/json,.json,image/png,.png,.js,.mjs"
                 style={{ display: "none" }}
                 onChange={(e) => { void handleImportFile(e.target.files?.[0]); e.target.value = ""; }}
             />

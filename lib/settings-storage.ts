@@ -74,11 +74,11 @@ function isUnsupportedWorldBookFormat(obj: Record<string, unknown>): boolean {
     // Root-level external fields
     if (UNSUPPORTED_WB_ROOT_FIELDS.some(f => f in obj)) return true;
     // Dictionary entries are treated as unsupported import format
-    if (obj.entries && typeof obj.entries === "object" && !Array.isArray(obj.entries)) return true;
+    // Dictionary-shaped entries are supported by the parser below.
     // Check entry-level external fields
     const entries = Array.isArray(obj.entries) ? obj.entries : (obj.entries && typeof obj.entries === "object" ? Object.values(obj.entries) : []);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if (entries.length > 0 && entries.some((e: any) => e && UNSUPPORTED_WB_ENTRY_FIELDS.some(f => f in e))) return true;
+    if (entries.length > 0 && entries.some((e: any) => e && typeof e === "object" && UNSUPPORTED_WB_ENTRY_FIELDS.some(f => f in e))) return true;
     return false;
 }
 
@@ -504,13 +504,13 @@ function parseWorldBookEntry(e: any): WorldBookEntry {
         uid: e.uid ? String(e.uid) : String(e.id || generateId("wb-entry")),
         key,
         content: String(e.content ?? ""),
-        comment: String(e.comment ?? ""),
+        comment: String(e.comment || e.name || e.title || String(e.content ?? "").trim().split(/\n|[。！？]/)[0].slice(0, 36) || "未命名条目"),
         use_regex: Boolean(e.use_regex || e.isRegex || false),
         disable: isDisabled,
         constant: Boolean(e.constant || false),
         position: e.position !== undefined ? (typeof e.position === "string" && /^\d+$/.test(e.position) ? Number(e.position) : e.position) : "before_char",
         depth: Number(e.depth) || 0,
-        probability: Number(e.probability) || 100,
+        probability: e.probability == null || !Number.isFinite(Number(e.probability)) ? 100 : Math.max(0, Math.min(100, Number(e.probability))),
         useProbability: Boolean(e.useProbability || false),
         role: Number(e.role) || 0,
         insertion_order: Number(e.order ?? e.insertion_order ?? 50),
@@ -519,13 +519,19 @@ function parseWorldBookEntry(e: any): WorldBookEntry {
 
 export function parseWorldBookFromJson(text: string): WorldBookConfig | null {
     try {
-        const obj = JSON.parse(text);
+        const raw = JSON.parse(text);
+        const obj = Array.isArray(raw) ? { entries: raw.map(e => typeof e === "string" ? { content: e, constant: true, disable: true } : e) }
+            : raw && typeof raw === "object" && !("entries" in raw) && typeof raw.content === "string" ? { name: raw.name, entries: [raw] }
+            : raw && typeof raw === "object" && !("entries" in raw) && Object.values(raw).length > 0 && Object.values(raw).every(v => typeof v === "string")
+                ? { entries: Object.entries(raw).map(([name, content]) => ({ comment: name, content, constant: true, disable: true })) }
+                : raw;
         if (!obj || typeof obj !== "object") return null;
 
         if (isUnsupportedWorldBookFormat(obj)) throw new Error(UNSUPPORTED_IMPORT_FORMAT);
 
         const wb = createWorldBook(obj.name || "导入的世界书");
         if (Array.isArray(obj.entries)) {
+            if (obj.entries.some((e: unknown) => !e || typeof e !== "object")) return null;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const parsedEntries = obj.entries.map((e: any) => parseWorldBookEntry(e));
 

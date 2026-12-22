@@ -18,6 +18,7 @@ import { normalizePartCondition } from "./hall-parts";
 import { getMixMaterial, isMixBuiltinId, loadMixRecipes, MIX_CABINET_UPDATED_EVENT, saveMixMaterial, saveMixRecipe, withKeptMixCover } from "./storage";
 import { normalizeMixCardProfile } from "./card-freeform";
 import { stripMixWorldbookLink } from "./library-import";
+import { adaptTavernScript } from "./tavern-script";
 
 const FILE_MARK = "float-mixology-material";
 const FILE_VERSION = 1;
@@ -143,8 +144,12 @@ export function parseMixMaterialsFromPng(buffer: ArrayBuffer): MixMaterial[] {
         }
         return parseMixMaterialsFromJson(json);
     }
-    if (THIRD_PARTY_PNG_KEYWORDS.some((kw) => chunks.has(kw))) {
-        throw new Error("不支持第三方角色卡格式。");
+    for (const keyword of [...THIRD_PARTY_PNG_KEYWORDS].reverse()) {
+        const payload = chunks.get(keyword);
+        if (payload) {
+            const json = new TextDecoder().decode(Uint8Array.from(atob(payload.trim()), char => char.charCodeAt(0)));
+            return parseMixMaterialsFromJson(json);
+        }
     }
     throw new Error("这张 PNG 里没有特调卡数据。");
 }
@@ -294,6 +299,7 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
             collect(record.material);
             return;
         }
+        if (Array.isArray(record.rules) && !isMixKind(record.kind)) { record.rules.forEach(collect); return; }
         candidates.push(record);
     };
     collect(parsed);
@@ -341,19 +347,60 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
     }
 
     if (materials.length === 0) {
-        // 酒馆卡（SillyTavern V2/V3）等第三方 JSON：给出明确拒收提示而不是"认不出来"
-        const isThirdPartyCard = (value: unknown): boolean => {
-            if (!value || typeof value !== "object") return false;
-            const record = value as Record<string, unknown>;
-            const spec = typeof record.spec === "string" ? record.spec : "";
-            if (/^chara_card/i.test(spec)) return true;
-            if ("first_mes" in record || "mes_example" in record) return true;
-            const data = record.data;
-            return Boolean(data && typeof data === "object" && "first_mes" in (data as Record<string, unknown>));
-        };
-        if (candidates.some(isThirdPartyCard)) {
-            throw new Error("不支持第三方角色卡格式。");
+        for (const candidate of candidates) {
+            const raw = candidate as Record<string, unknown>;
+            const data = (raw.data && typeof raw.data === "object" ? raw.data : raw) as Record<string, unknown>;
+            const str = (v: unknown) => typeof v === "string" ? v.trim() : "";
+            const name = str(data.name) || "导入的酒馆材料";
+            const meta = () => ({ id: createMixId("mixmat"), name, createdAt: now, updatedAt: now });
+            if (/^chara_card/i.test(str(raw.spec)) || "first_mes" in data) {
+                const openings = [str(data.first_mes), ...(Array.isArray(data.alternate_greetings) ? data.alternate_greetings.map(str) : [])].filter(Boolean);
+                materials.push(normalizeMixCardProfile({ ...meta(), kind: "character", charName: name, openings: openings.length ? openings : ["你好。"], profileMode: "freeform",
+                    profileText: [str(data.description), str(data.personality), str(data.mes_example), str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
+                    worldText: str(data.scenario), extra: [str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
+                }));
+                const book = data.character_book as Record<string, unknown> | undefined;
+                if (book) addWorldbook(book);
+            } else if (Array.isArray(raw.prompts)) {
+                const order = Array.isArray(raw.prompt_order) ? raw.prompt_order : [];
+                const nested = order.find((entry: any) => Array.isArray(entry?.order)) as { order: Array<{identifier: string; enabled: boolean}> } | undefined;
+                const ordered = nested?.order ?? order;
+                const entries = raw.prompts as Array<Record<string, unknown>>;
+                const enabled = ordered.length ? ordered.filter((entry: any) => entry.enabled !== false).map((entry: any) => entries.find(p => p.identifier === entry.identifier)).filter(Boolean) : entries;
+                const content = enabled.map(p => p && p.enabled !== false ? str(p.content) : "").filter(Boolean).join("\n\n");
+                if (content) materials.push({ ...meta(), kind: "base", content });
+            } else if (typeof (raw.script ?? raw.code) === "string") {
+                const script = str(raw.script ?? raw.code);
+                if (/\bfunction\s+on(?:SessionStart|BeforeSend|RawReply|AfterReply|SessionEnd)\s*\(/.test(script)) {
+                    materials.push({ ...meta(), name: str(raw.name) || str(raw.scriptName) || "导入脚本", kind: "mechanism", script, trusted: false });
+                } else {
+                    const adapted = adaptTavernScript(script);
+                    if (!adapted) throw new Error("此脚本依赖酒馆专用接口，需要转换成特调机括钩子后才能运行。");
+                    materials.push({ ...meta(), name: str(raw.name) || str(raw.scriptName) || "导入脚本", kind: "mechanism", script: adapted, trusted: false });
+                }
+            } else if (raw.entries && typeof raw.entries === "object") addWorldbook(raw);
+            else if (typeof raw.findRegex === "string") {
+                const match = raw.findRegex.match(/^\/([\s\S]*)\/([gimsu]*)$/);
+                const find = match?.[1] ?? raw.findRegex;
+                if (!raw.disabled) materials.push({ ...meta(), name: str(raw.scriptName) || name, kind: "filter", rules: [{ find, replace: str(raw.replaceString), mode: raw.markdownOnly ? "display" : "context", flags: match?.[2].replace(/g/g, "") }] });
+            }
+            function addWorldbook(book: Record<string, unknown>) {
+                const entries = book.entries;
+                if (!entries || typeof entries !== "object") return;
+                const valid = Object.values(entries).filter(e => e && typeof e === "object" && !e.disable && !e.disabled && e.enabled !== false && str(e.content));
+                // Preserve basic trigger semantics through the existing material condition system.
+                for (const [index, entry] of valid.entries()) {
+                    const key = entry.key ?? entry.keys;
+                    const words = (Array.isArray(key) ? key.map(str) : str(key).split(",")).filter(Boolean);
+                    const title = str(entry.comment) || str(entry.name) || name + " · 条目 " + (index + 1);
+                    const condition = entry.constant
+                        ? (entry.useProbability && Number.isFinite(Number(entry.probability)) && Number(entry.probability) < 100 ? { type: "chance" as const, percent: Number(entry.probability) } : undefined)
+                        : { type: "keyword" as const, words, within: Math.max(1, Math.min(10, Number(book.scanDepth) || 2)) };
+                    materials.push({ ...meta(), name: title, kind: "flavor", content: str(entry.content), defaultWhen: condition });
+                }
+            }
         }
+        if (materials.length) return materials;
         throw new Error("文件里没有能认出来的材料。");
     }
     return materials;

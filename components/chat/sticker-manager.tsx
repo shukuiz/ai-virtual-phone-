@@ -770,7 +770,7 @@ type BatchRow = {
     name: string;
 };
 
-const BATCH_STICKER_URL_RE = /https?:\/\/[^\s，。；;]+/i;
+const BATCH_STICKER_URL_RE = /https?:\/\/[^\s，。；;"<>\]）)]+/i;
 
 function getStickerBaseName(filename: string): string {
     return filename.replace(/\.[^.]+$/, "").trim() || "表情";
@@ -798,6 +798,23 @@ function getStickerNameFromUrl(url: string, index: number): string {
 }
 
 function parseBatchStickerUrlRows(text: string): Array<{ name: string; url: string }> {
+    try {
+        const raw: unknown = JSON.parse(text);
+        const rows: Array<{ name: string; url: string }> = [];
+        function visit(value: unknown, label = ""): void {
+            if (typeof value === "string") {
+                const url = normalizeBatchStickerUrl(value);
+                if (url) rows.push({ name: label || getStickerNameFromUrl(url, rows.length), url });
+            } else if (Array.isArray(value)) value.forEach(item => visit(item));
+            else if (value && typeof value === "object") {
+                const r = value as Record<string, unknown>;
+                if (typeof r.url === "string") visit(r.url, String(r.name || r.title || label));
+                else Object.entries(r).forEach(([key, item]) => visit(item, key));
+            }
+        }
+        visit(raw);
+        if (rows.length) return rows;
+    } catch { /* plain text */ }
     return text
         .split(/\r?\n/)
         .map((line, index) => {
@@ -807,7 +824,7 @@ function parseBatchStickerUrlRows(text: string): Array<{ name: string; url: stri
             if (!match || match.index === undefined) return null;
             const url = normalizeBatchStickerUrl(match[0]);
             if (!url) return null;
-            const label = trimmed.slice(0, match.index).trim().replace(/[:：\s]+$/g, "");
+            const label = trimmed.slice(0, match.index).trim().replace(/[:：,\t\s]+$/g, "");
             return {
                 name: label || getStickerNameFromUrl(url, index),
                 url,
@@ -841,22 +858,27 @@ function BatchAddStickerDialog({
     }, [packId]);
     useEffect(() => () => { urlsRef.current.forEach(u => URL.revokeObjectURL(u)); }, []);
 
-    const addFiles = (files: FileList | null) => {
+    const addFiles = async (files: FileList | null) => {
         if (!files) return;
-        const imgs = Array.from(files).filter(f => f.type.startsWith("image/"));
-        const next: BatchRow[] = imgs.map((file, i) => {
-            const url = URL.createObjectURL(file);
-            urlsRef.current.push(url);
-            return {
-                id: `row_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
-                source: "file" as const,
-                file,
-                url,
-                name: getStickerBaseName(file.name),
-            };
-        });
-        setRows(prev => [...prev, ...next]);
+        const selected = Array.from(files);
         if (fileInputRef.current) fileInputRef.current.value = "";
+        const next: BatchRow[] = [];
+        for (const file of selected) {
+            if (file.type.startsWith("image/")) {
+                const url = URL.createObjectURL(file);
+                urlsRef.current.push(url);
+                next.push({ id: crypto.randomUUID(), source: "file", file, url, name: getStickerBaseName(file.name) });
+                continue;
+            }
+            try {
+                const { readDocumentSections } = await import("@/lib/document-import");
+                const text = (await readDocumentSections(file, file.name)).map(section => section.content).join("\n");
+                const parsed = parseBatchStickerUrlRows(text);
+                if (!parsed.length) setUrlError(file.name + "：未找到图片 URL");
+                for (const row of parsed) next.push({ id: crypto.randomUUID(), source: "url", ...row });
+            } catch { setUrlError(file.name + "：无法读取"); }
+        }
+        setRows(prev => [...prev, ...next]);
     };
 
     const addUrls = () => {
@@ -939,7 +961,7 @@ function BatchAddStickerDialog({
                     <input
                         ref={fileInputRef}
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.txt,.csv,.json,.md,.docx,.xlsx"
                         multiple
                         className="hidden"
                         onChange={e => addFiles(e.target.files)}
