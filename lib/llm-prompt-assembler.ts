@@ -756,6 +756,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         ? multiIdentities.map(identity => identity.name).join("、")
         : (userIdentity?.name || userName);
     const blocks: PromptBlock[] = [];
+    const beforeHistoryDepth = resolveBeforeHistoryDepth(history.length, input.unifiedRecentItems?.length);
     const timeAware = resolveTimeAware(input.timeAware);
     const promptTimeContext = input.timeContext ?? buildCharacterTimeContext(character.timeZone);
     const promptTimestampOptions = input.promptTimestampOptions
@@ -878,7 +879,6 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         let orderIdx = 0;
         let afterChatHistory = false;
         let afterOrderIdx = 0;
-        const beforeHistoryDepth = resolveBeforeHistoryDepth(history.length, input.unifiedRecentItems?.length);
         const absoluteEntries: { prompt: Prompt; content: string; promptIndex: number }[] = [];
 
         for (let promptIndex = 0; promptIndex < processingOrder.length; promptIndex += 1) {
