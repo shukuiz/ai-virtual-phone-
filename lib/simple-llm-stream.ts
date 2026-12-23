@@ -11,6 +11,7 @@
 
 import type { ApiConfig } from "./settings-types";
 import { pushApiLog } from "./api-log-store";
+import { fetchWithTemperatureFallback } from "./llm-temperature-fallback";
 import {
     buildSimpleLLMRequest,
     describeEmptyLLMResponse,
@@ -72,12 +73,12 @@ async function simpleLLMStreamCall(
     };
 
     try {
-        const res = await fetch(request.url, {
+        const res = await fetchWithTemperatureFallback(request.body, retryBody => fetch(request.url, {
             method: "POST",
             headers: request.headers,
-            body: request.body,
+            body: retryBody,
             signal: options?.signal,
-        });
+        }), options?.signal);
         if (!res.ok || !res.body) return null;
 
         const reader = res.body.getReader();
