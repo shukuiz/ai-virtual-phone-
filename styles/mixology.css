@@ -1746,6 +1746,9 @@
 }
 
 .mix-turn-menu {
+    max-width: calc(100% - 16px);
+    flex-wrap: wrap;
+    justify-content: center;
     position: absolute;
     display: flex;
     padding: 4px;

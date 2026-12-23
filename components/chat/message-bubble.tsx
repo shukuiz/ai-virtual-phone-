@@ -476,7 +476,19 @@ function linkifyBareUrls(text: string): string {
     });
 }
 
+function BlockCopy({children}:{children:React.ReactNode}) {
+    const ref=useRef<HTMLDivElement>(null);
+    const [label,setLabel]=useState("复制此块");
+    return <div><button type="button" className="text-xs opacity-70" onClick={async e=>{
+        e.stopPropagation();
+        try { await navigator.clipboard.writeText(ref.current?.innerText??"");setLabel("已复制"); }
+        catch { setLabel("复制失败"); }
+        setTimeout(()=>setLabel("复制此块"),1600);
+    }}>{label}</button><div ref={ref} style={{overflowX:"auto"}}>{children}</div></div>
+}
+
 const MARKDOWN_COMPONENTS = {
+    pre: ({node,...props}:any)=><BlockCopy><pre {...props}/></BlockCopy>,
     p: ({ node, className, ...props }: any) => (
         <div
             className={["chat-markdown-paragraph", className].filter(Boolean).join(" ")}
@@ -487,7 +499,7 @@ const MARKDOWN_COMPONENTS = {
     blockquote: ({ node, ...props }: any) => <blockquote {...props} />,
     table: ({ node, ...props }: any) => (
         <div className="chat-markdown-table-wrap">
-            <table {...props} />
+            <BlockCopy><table {...props} /></BlockCopy>
         </div>
     ),
     a: ({ node, ...props }: any) => <a className="chat-markdown-link" target="_blank" rel="noreferrer" {...props} />,

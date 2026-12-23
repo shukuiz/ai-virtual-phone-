@@ -878,6 +878,9 @@ const MIX_UPDATE_MATERIAL_SCHEMA = {
     properties: {
         id: { type: "string", description: "要更新的材料 id（读取材料/列出酒柜可查）" },
         name: { type: "string", description: "可选：新材料名" },
+        patchField: { type:"string", description:"局部替换时填写目标正文字段名，先读取材料" },
+        patchOld: { type:"string", description:"唯一匹配的原文片段" },
+        patchNew: { type:"string", description:"替换后的片段" },
         ...MIX_MATERIAL_FIELDS,
     },
     required: ["id"],

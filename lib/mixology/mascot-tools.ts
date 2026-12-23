@@ -523,6 +523,16 @@ export function mixToolUpdateMaterial(args: Record<string, unknown>): ToolResult
         return { name: NAME, success: false, error: `材料种类不能改（这件是${MIX_KIND_LABELS[existing.kind]}）。要换类请另建。` };
     }
 
+    if (args.patchField !== undefined || args.patchOld !== undefined || args.patchNew !== undefined) {
+        const {patchField:key,patchOld:old,patchNew:value}=args;
+        if (typeof key!=="string" || !CONTENT_FIELDS.some(s=>s.key===key&&s.kinds.includes(existing.kind)) ||
+            typeof old!=="string" || !old || typeof value!=="string" || args[key]!==undefined)
+            return {name:NAME,success:false,error:"请指定一个正文字段和原文、新片段，不要同时提交该字段全文。"};
+        const source=(existing as unknown as Record<string,unknown>)[key];
+        if(typeof source!=="string" || !source.includes(old) || source.indexOf(old)!==source.lastIndexOf(old))
+            return {name:NAME,success:false,error:"原文不存在或不唯一，请重新读取并扩大匹配范围。"};
+        args={...args,[key]:source.replace(old,()=>value)};
+    }
     const next: Record<string, unknown> = { ...existing };
     const changed: string[] = [];
     const newName = text(args.name).trim();

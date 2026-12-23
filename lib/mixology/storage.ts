@@ -401,6 +401,13 @@ export function saveMixSessionBg(id: string, dataUrl: string | null): void {
  * 取不到的（材料被删）静默跳过并记进 missing。这里不判生效条件——条件要看对局现场，
  * 由引擎在装配前逐条判定。
  */
+/** 角色卡自动挂载与选择界面共用同一判断。手动加入仍由配方槽位管理。 */
+export function isMixBookAutoAttached(row: MixMaterial, card: MixMaterial | undefined): boolean {
+    return !!(row.kind === "flavor" && row.book?.enabled && card?.kind === "character"
+        && !card.bookExcluded?.includes(row.id)
+        && (row.book.owner === card.id || card.bookExtras?.includes(row.id)));
+}
+
 export function resolveMixRecipeMaterials(
     recipe: MixRecipe,
 ): {
@@ -432,11 +439,8 @@ export function resolveMixRecipeMaterials(
     const card = materials.character?.[0];
     if (card?.kind === "character") {
         const seen = new Set(entries.flavor?.map(row => row.material.id));
-        const extras = new Set(card.bookExtras);
-        const excluded = new Set(card.bookExcluded);
         for (const row of cabinet) {
-            if (row.kind !== "flavor" || !row.book?.enabled || seen.has(row.id) || excluded.has(row.id)) continue;
-            if (row.book.owner !== card.id && !extras.has(row.id)) continue;
+            if (seen.has(row.id) || !isMixBookAutoAttached(row, card)) continue;
             (entries.flavor ??= []).push({ entry: mixEntryFor(row), material: row });
             (materials.flavor ??= []).push(row);
             seen.add(row.id);

@@ -851,6 +851,11 @@ export type MixTurn = {
 
 /** 对局：一次「角色卡 + 特调」的运行 */
 export type MixSession = {
+    tree?: {root:string;parent:string;end:number};
+    proactiveChat?: boolean;
+    streamReply?: boolean;
+    clues?: {text:string;done:boolean}[];
+    sideChat?: {role:"user"|"assistant";content:string}[];
     id: string;
     /** 开局时的方案快照（防止事后改方案影响旧局回放语义） */
     recipe: MixRecipe;
