@@ -183,6 +183,7 @@ export type MixMaterialMeta = {
 /** 角色卡：AI 读的字段全部可选（空字段装配时整段消失），只有名字必填 */
 export type MixCharacterCard = MixMaterialMeta & {
     kind: "character";
+    cardRules?: MixFilterRule[];
     /** 角色名（对局中的 {{char}}） */
     charName: string;
     /** 基础信息：年龄/身高/职业等，自由文本或键值行 */
@@ -345,6 +346,11 @@ export function mixEncoreRenderHtml(material: MixEncoreMaterial): string {
 
 /** 滤网单条规则：正则查找 + 替换文本 + 作用模式 */
 export type MixFilterRule = {
+    cardName?: string;
+    disabled?: boolean;
+    placement?: number[];
+    minDepth?: number;
+    maxDepth?: number;
     /** 查找（JS 正则，自动带 g 标志） */
     find: string;
     /** 替换文本（支持 $1 等捕获组引用；空串即删除） */

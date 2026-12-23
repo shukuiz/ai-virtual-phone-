@@ -1,4 +1,5 @@
 "use client";
+import { visibleCardRules } from "@/lib/mixology/card-regex";
 
 // 独家特调 · 对局画面：角色封面打底 + 三段蒙版，AI 正文无气泡全宽、
 // 玩家右侧气泡、小票全宽卡；全程无任何标签徽章，保沉浸。
@@ -126,7 +127,7 @@ function AssistantTurn({ turn, frames, filterRules, state, dialogue, opening }: 
     // 滤网「仅显示」模式在这里生效：存储不动，渲染前替换，历史消息也即时生效
     const filtered = applyMixFilterRules(text, filterRules, "display");
     // 剧情摘要：滤网没把它画进状态栏的话，从正文里拿出来，在这一轮末尾画成折叠条
-    const hasSummary = filtered.includes("<summary>");
+    const hasSummary = filtered.includes("<summary>") && !/<details\b/i.test(filtered);
     const summary = hasSummary ? extractMixSummary(filtered) : "";
     const shownText = hasSummary ? stripMixSummary(filtered) : filtered;
     return (
@@ -393,7 +394,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
 
     // 封面 / 小票渲染代码 / 装饰 CSS：按方案槽位从酒柜现取
     const assets = useMemo(() => {
-        if (!session) return { cover: "", tickets: [] as { id: string; html: string }[], garnishCss: "", aiEncores: [] as { id: string; html: string }[], encoreStatics: [] as { id: string; html: string }[], canvasHtml: "", filterRules: undefined as MixFilterRule[] | undefined };
+        if (!session) return { cover: "", tickets: [] as { id: string; html: string }[], garnishCss: "", aiEncores: [] as { id: string; html: string }[], encoreStatics: [] as { id: string; html: string }[], canvasHtml: "", cardRules: undefined as MixFilterRule[] | undefined, filterRules: undefined as MixFilterRule[] | undefined };
         // 渲染侧同样吃生效条件：夜里才生效的装饰、到点才演的小剧场，靠的就是这一步
         const { entries } = resolveMixRecipeMaterials(session.recipe);
         const active = pickActiveMixMaterials(entries, buildMixConditionContext(session));
@@ -423,6 +424,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
             cover: character?.cover ?? "",
             tickets,
             garnishCss,
+            cardRules: character?.kind === "character" ? character.cardRules : undefined,
             filterRules: filterRules.length ? filterRules : undefined,
             aiEncores,
             encoreStatics,
@@ -1725,6 +1727,9 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                 ) : null}
                 {session.turns.slice(hiddenTurnCount).map((turn, offset) => {
                     const idx = hiddenTurnCount + offset;
+                    const cardRules = visibleCardRules(assets.cardRules, turn.role === "user" ? 1 : 2, session.turns.length - idx - 1);
+                    const displayRules = cardRules.length ? [...cardRules, ...(assets.filterRules ?? [])] : assets.filterRules;
+                    const userText = turn.role === "user" ? applyMixFilterRules(turn.text, cardRules, "display") : "";
                     // 长按（电脑上右键）出菜单：复制 / 回溯 / 编辑 / 重说 / 删除 / 续写，按的那条亮一下
                     const pressed = turnMenu?.turnId === turn.id ? "true" : undefined;
                     // data-mix-round：「上一轮 / 下一轮」的落点是你发出去的每一句（和剧情一样，开场白不算一轮，滚到顶就是它）
@@ -1742,14 +1747,14 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                     return turn.role === "user" ? (
                         <div className="mix-user-turn" data-turn-id={turn.id} data-mix-round="true" data-failed={failedTail?.turnId === turn.id ? "true" : undefined} key={turn.id}>
                             {failedTail?.turnId === turn.id ? <span className="mix-fail-mark" aria-label="没调出来">!</span> : null}
-                            <div className="mix-user-bubble" data-pressed={pressed} {...pressHandlers(turn.id)}>{turn.text}</div>
+                            <div className="mix-user-bubble" data-pressed={pressed} {...pressHandlers(turn.id)}>{userText !== turn.text ? <MixProseView text={userText} /> : turn.text}</div>
                         </div>
                     ) : (
                         <div className="mix-assistant-turn" key={turn.id} data-turn={turn.id} data-turn-id={turn.id} data-pressed={pressed} {...pressHandlers(turn.id)}>
-                            <AssistantTurn turn={turn} frames={turnFrames(turn)} filterRules={assets.filterRules} state={turn.state} dialogue={dialogueFor(turn.id)} opening={idx === 0} />
+                            <AssistantTurn turn={turn} frames={turnFrames(turn)} filterRules={displayRules} state={turn.state} dialogue={dialogueFor(turn.id)} opening={idx === 0} />
                             {/* 信任模式机括的坑位：prose 拿这一轮的正文容器本身，turn 在正文下方给一块 */}
                             {trustedBase ? trustedMechanisms.map((material) => {
-                                const shownText = applyMixFilterRules(turn.text, assets.filterRules, "display");
+                                const shownText = applyMixFilterRules(turn.text, displayRules, "display");
                                 const store = session.mechanismStore?.[material.id] ?? {};
                                 return (
                                     <div key={material.id} className="mix-trusted-turn">
