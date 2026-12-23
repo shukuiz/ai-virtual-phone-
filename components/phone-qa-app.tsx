@@ -1,7 +1,6 @@
 "use client";
 
-import { loadCharacters } from "@/lib/character-storage";
-import { readQaMemoryBinding, writeQaMemoryBinding, type QaMemoryBinding } from "@/lib/qa-character-memory";
+import { Avatar, PartnerSettings, PartnerPanel, usePartner } from "./qa-partner";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -559,8 +558,7 @@ function QaSessionDrawer({
 // ── 工坊配置面板 ─────────────────────────────────────
 
 function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?: (msg: string) => void }) {
-  const [memoryBinding, setMemoryBinding] = useState(readQaMemoryBinding);
-  const [characters] = useState(loadCharacters);
+
   const [budget, setBudget] = useState(() => String(getQaContextBudgetChars()));
   const [pageChars, setPageChars] = useState(() => String(getQaPageChars()));
   const [maxRounds, setMaxRounds] = useState(() => String(getQaMaxRounds()));
@@ -593,7 +591,7 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
       onNotice?.(`单次最大输出 token 需留空或为 ${QA_MAX_OUTPUT_TOKENS_MIN.toLocaleString()} - ${QA_MAX_OUTPUT_TOKENS_MAX.toLocaleString()} 之间的数字。`);
       return;
     }
-    writeQaMemoryBinding(memoryBinding);
+
     setQaContextBudgetChars(parsed);
     setQaPageChars(parsedPage);
     setQaMaxRounds(parsedRounds);
@@ -604,9 +602,6 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
   };
 
   const reset = () => {
-    const disabled: QaMemoryBinding = { mode: "off", characterId: "" };
-    setMemoryBinding(disabled);
-    writeQaMemoryBinding(disabled);
     setQaContextBudgetChars(null);
     setQaPageChars(null);
     setQaMaxRounds(null);
@@ -621,17 +616,10 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
   return (
     <div className="qa-devnotice-backdrop" onClick={onClose}>
       <div className="qa-devnotice" role="dialog" aria-label="工坊配置" onClick={(e) => e.stopPropagation()}>
-        <div className="qa-devnotice-title">工坊配置</div>
-        <label className="qa-settings-field"><span>角色记忆</span>
-          <select className="ui-select" value={memoryBinding.characterId} onChange={e => setMemoryBinding({ characterId: e.target.value, mode: e.target.value ? "read" : "off" })}>
-            <option value="">不关联角色</option>{characters.map(char => <option key={char.id} value={char.id}>{char.name}</option>)}
-          </select>
-        </label>
-        {memoryBinding.characterId && <label className="qa-settings-field"><span>互通方式</span>
-          <select className="ui-select" value={memoryBinding.mode} onChange={e => setMemoryBinding(prev => ({ ...prev, mode: e.target.value as QaMemoryBinding["mode"] }))}>
-            <option value="off">关闭</option><option value="read">只读取角色记忆</option><option value="shared">双向共享（会保存小坊对话）</option>
-          </select></label>}
-        <div className="qa-settings-hint">双向模式会把用户与小坊的文字对话写入所选角色记忆，请勿在此模式下输入密钥或隐私信息。</div>
+        <div className="qa-devnotice-title">工坊设置</div>
+        <PartnerSettings/>
+        <details className="qp-advanced"><summary>高级设置</summary>
+
         <label className="qa-settings-field">
           <span>上下文预算（字符）</span>
           <input
@@ -661,7 +649,7 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
           />
         </label>
         <div className="qa-settings-hint">
-          小坊翻页读答疑文档 / 本机内容 / 仓库源码时，每页返回的字符数。默认 {QA_DEFAULT_PAGE_CHARS.toLocaleString()}；调大读得快但更占上下文，小上下文模型建议调小。
+          翻页读答疑文档 / 本机内容 / 仓库源码时，每页返回的字符数。默认 {QA_DEFAULT_PAGE_CHARS.toLocaleString()}；调大读得快但更占上下文，小上下文模型建议调小。
         </div>
         <label className="qa-settings-field">
           <span>单轮工具调用上限（次）</span>
@@ -676,7 +664,7 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
           />
         </label>
         <div className="qa-settings-hint">
-          一次提问里小坊最多连续执行多少轮工具，用完会提示「回复继续」。默认 {QA_DEFAULT_MAX_ROUNDS}；复杂任务（写游戏、改代码）可调大，想控制 token 消耗可调小。
+          一次提问里最多连续执行多少轮工具，用完会提示「回复继续」。默认 {QA_DEFAULT_MAX_ROUNDS}；复杂任务（写游戏、改代码）可调大，想控制 token 消耗可调小。
         </div>
         <label className="qa-settings-field">
           <span>单次最大输出 token</span>
@@ -692,11 +680,13 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
           />
         </label>
         <div className="qa-settings-hint">
-          输出长度护栏：每次请求带 max_tokens，小坊会按该预算分段写大文件，写超被安全截断后自动续接，不再整轮报废。默认 {QA_DEFAULT_MAX_OUTPUT_TOKENS.toLocaleString()}；留空 = 不传该参数（部分模型/中转不支持 max_tokens 时请留空）。
+          输出长度护栏：每次请求带 max_tokens，会按该预算分段写大文件，写超被安全截断后自动续接，不再整轮报废。默认 {QA_DEFAULT_MAX_OUTPUT_TOKENS.toLocaleString()}；留空 = 不传该参数（部分模型/中转不支持 max_tokens 时请留空）。
         </div>
+        </details>
         <div className="qa-devnotice-actions is-row">
-          <button type="button" className="qa-devnotice-btn" onClick={reset}>恢复默认</button>
-          <button type="button" className="qa-devnotice-btn is-primary" onClick={save}>保存</button>
+
+          <button type="button" className="qa-devnotice-btn" onClick={reset}>重置参数</button>
+          <button type="button" className="qa-devnotice-btn is-primary" onClick={save}>保存参数</button>
         </div>
       </div>
     </div>
@@ -829,6 +819,8 @@ function QaRepoSheet({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
 export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
   const snapshot = useSyncExternalStore(subscribeQaChat, getQaChatSnapshot, getQaChatSnapshot);
   const [input, setInput] = useState("");
+  const partner = usePartner();
+  const [partnerPage,setPartnerPage] = useState<"pick"|"mem"|null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [repoSheetOpen, setRepoSheetOpen] = useState(false);
   const [repoConnected, setRepoConnected] = useState(false);
@@ -878,7 +870,7 @@ export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
   // 清理原生 tool 调用历史（防报错）：与小卷同款——移除上下文里的工具记录与原生元数据
   const handleClearToolHistory = useCallback(() => {
     if (snapshot.isGenerating) {
-      onNotice?.("小坊正在执行，完成后再清理。");
+      onNotice?.("工坊正在执行，完成后再清理。");
       return;
     }
     if (!hasQaToolHistory()) {
@@ -1059,7 +1051,7 @@ export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
       : null;
 
   return (
-    <div className="qa-app-shell">
+    <div className="qa-app-shell qa-cobalt">
       <QaSessionDrawer
         sessions={snapshot.sessions}
         activeId={snapshot.activeSessionId}
@@ -1089,10 +1081,11 @@ export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
             <ChevronLeft size={22} strokeWidth={1.75} />
           </button>
         </div>
-        <div className="qa-header-center">
-          <span className="qa-header-title">工坊</span>
-          {repoConnected && <span className="qa-header-sub">已连接仓库</span>}
-        </div>
+        <button type="button" className="qa-header-center qp-head" onClick={()=>setPartnerPage("pick")} aria-label="选择工作伙伴">
+          <Avatar person={partner.character}/>
+          <span><b>{partner.name}</b><small>{repoConnected ? "已连接仓库" : "工坊"}</small></span>
+        </button>
+
         <div className="qa-header-right">
           <button
             type="button"
@@ -1126,13 +1119,11 @@ export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
                 <path d={mdiHammerWrench} fill="currentColor" />
               </svg>
             </div>
-            <div className="qa-welcome-title">有什么问题？</div>
+            <div className="qa-welcome-title">{partner.character ? partner.name : "有什么问题？"}</div>
             <div className="qa-welcome-sub">
-              我是小坊，工坊的驻场工程师。使用问题、报错排查、部署配置，都可以问我。
-              <br />
-              我还能动手：写小游戏 / APP / 剧场直接装进本机试玩；连接仓库后我会查源码答疑，填了有写权限的 PAT 还能帮你改代码。
-              <br />
-              想创作角色、世界书或美化桌面，找桌面上的小卷更合适。
+              {partner.character ? "今天一起做点什么？" : "我是小坊，工坊的驻场工程师。"}
+              <br />可以查文档、排查报错、创建应用或连接仓库修改代码。
+
             </div>
             {!apiReady && (
               <div className="qa-welcome-warn">还没有可用的 API：请先到「设置 → API 设置」添加 LLM API。</div>
@@ -1158,6 +1149,7 @@ export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
             {messages.map((msg) => (
               <QaMessageItem key={msg.id} msg={msg} isStreaming={msg.id === streamingMsgId} onRetry={handleRetry} onViewImage={setViewerImage} onCopy={handleCopyMessage} onEdit={handleEditMessage} />
             ))}
+            {partner.character && <button className="qp-link" onClick={()=>setPartnerPage("mem")}>共同经历 <ChevronRight size={14}/></button>}
           </div>
         )}
       </div>
@@ -1370,7 +1362,7 @@ export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
           <div className="qa-devnotice" role="alertdialog" aria-label="清理工具历史确认" onClick={(e) => e.stopPropagation()}>
             <div className="qa-devnotice-title">清理工具调用历史？</div>
             <div className="qa-devnotice-text">
-              将移除本会话上下文中的工具调用与工具结果记录，用于修复原生工具协议的报错。普通对话内容不会删除，之前的工具结论仍保留在小坊的回复文字里。
+              将移除本会话上下文中的工具调用与工具结果记录，用于修复原生工具协议的报错。普通对话内容不会删除，之前的工具结论仍保留在原回复文字里。
             </div>
             <div className="qa-devnotice-actions is-row">
               <button type="button" className="qa-devnotice-btn" onClick={() => setClearToolsOpen(false)}>
@@ -1533,6 +1525,7 @@ export function PhoneQaApp({ onClose, onNotice }: PhoneQaAppProps) {
         </div>
       )}
 
+      {partnerPage && <PartnerPanel initial={partnerPage} close={()=>setPartnerPage(null)}/>}
       {settingsOpen && (
         <QaSettingsSheet onClose={() => setSettingsOpen(false)} onNotice={onNotice} />
       )}
