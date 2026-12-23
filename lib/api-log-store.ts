@@ -1,3 +1,4 @@
+import { fingerprint, recordUsage } from "./cache-metrics";
 // lib/api-log-store.ts
 // 底层模型调用日志存储（独立模块，避免 chat-engine ↔ api-helpers 循环依赖）。
 // 聊天引擎（整段/流式/原生工具）与 simpleLLMCall（记忆总结、朋友圈、日历等
@@ -6,6 +7,7 @@
 import { kvGet, kvSet, kvRemove, registerKvMigration } from "./kv-db";
 
 export type DebugInfo = {
+    cacheTrace?: ReturnType<typeof fingerprint>;
     id: string;
     characterName?: string;
     model?: string;
@@ -136,6 +138,7 @@ export function clearQaApiLogs(): void { try { kvRemove(QA_LOGS_KEY); } catch { 
 export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): void {
     // 工坊（QA 助手）的调用单独归档，不进聊天页的底层调用日志。
     // 分流只认显式 channel 字段：角色名恰好叫「工坊」的聊天不会被误扔进工坊记录。
+    try { recordUsage(entry); } catch { /* metrics must not block logs */ }
     const isQa = entry.channel === "qa";
     const key = isQa ? QA_LOGS_KEY : API_LOGS_KEY;
     const maxCount = isQa ? MAX_QA_API_LOGS : MAX_API_LOGS;
@@ -144,6 +147,7 @@ export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): void {
         const logs = _loadLogs(key);
         logs.push({
             ...truncateEntryForLog(entry),
+            cacheTrace: fingerprint(entry.messages),
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             timestamp: new Date().toISOString(),
         });

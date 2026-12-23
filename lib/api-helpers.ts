@@ -256,7 +256,8 @@ export function extractUsage(data: Record<string, unknown>): { prompt_tokens?: n
     const usage = d?.usage ?? d?.message?.usage ?? d?.output?.usage ?? d?.usageMetadata ?? d?.candidates?.[0]?.usageMetadata;
     if (!usage) return undefined;
     return {
-        prompt_tokens: usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount,
+        prompt_tokens: usage.prompt_tokens ?? (usage.input_tokens == null ? usage.promptTokenCount :
+            usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)),
         completion_tokens: usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount,
         total_tokens: usage.total_tokens ?? usage.totalTokenCount,
         cached_tokens: usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? usage.cachedContentTokenCount ?? usage.prompt_cache_hit_tokens,

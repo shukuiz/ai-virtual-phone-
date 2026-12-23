@@ -1302,6 +1302,14 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   const [showDesktopCustomizer, setShowDesktopCustomizer] = useState(false);
   const pageKeys = useMemo(() => getDesktopPageKeysForState(layout, widgets), [layout, widgets]);
   const pageCount = pageKeys.length;
+  const pageLayouts=useMemo(()=>pageKeys.map((pageKey,pageIndex)=>{
+    const pageNum = getDesktopPageNumber(pageKey) || pageIndex + 1;
+    const pageIcons = layout[pageKey] ?? [];
+    const pageWidgets = widgets.filter((w) => w.page === pageNum);
+    const pageIconPositions = computeIconPositions(pageIcons, pageWidgets);
+
+    return {pageIcons,pageWidgets,pageIconPositions};
+  }),[pageKeys,layout,widgets]);
   const [dragItem, setDragItem] = useState<{
     type: "icon" | "widget";
     id: string;
@@ -4087,8 +4095,21 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
   // Live finger offset while dragging — a transient CSS var so moving doesn't
   // re-render. Releasing sets it back to 0 and the CSS transition settles the page.
-  const setSwipeDrag = useCallback((px: number) => {
-    swipeLayerRef.current?.style.setProperty("--swipe-drag", `${px}px`);
+  const gesture = useRef({width:390,frame:0,offset:0,start:0});
+  useEffect(()=>()=>cancelAnimationFrame(gesture.current.frame),[]);
+  const setSwipeDrag = useCallback((px:number) => {
+    const g=gesture.current;
+    g.offset=px;
+    if (px===0) {
+      cancelAnimationFrame(g.frame);
+      g.frame=0;
+      swipeLayerRef.current?.style.removeProperty("--swipe-drag");
+    } else if (!g.frame) {
+      g.frame=requestAnimationFrame(()=>{
+        g.frame=0;
+        swipeLayerRef.current?.style.setProperty("--swipe-drag",g.offset+"px");
+      });
+    }
   }, []);
 
   const handleSwipeStart = useCallback((e: React.PointerEvent) => {
@@ -4098,7 +4119,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (editMode) {
       editTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
     }
-    // Start swipe tracking (works in both normal and edit mode)
+    gesture.current.width=getSwipePageWidth();
+    gesture.current.start=e.timeStamp;
     const s = swipeRef.current;
     s.startX = e.clientX;
     s.startY = e.clientY;
@@ -4107,7 +4129,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     s.pointerId = e.pointerId;
     // Suppress the settle transition for 1:1 finger tracking while dragging.
     swipeLayerRef.current?.classList.add("phone-swipe-dragging");
-  }, [activeApp, editMode]);
+  }, [activeApp, editMode, getSwipePageWidth]);
 
   // ── 状态栏颜色自适应：检测当前背景亮度 ──
   useEffect(() => {
@@ -4208,7 +4230,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     // Compute the pixel position from the committed page + finger delta, with
     // rubber-banding past the first/last page, then express it as an offset from
     // the current page's base (= the --swipe-drag CSS var).
-    const pageWidth = getSwipePageWidth();
+    const pageWidth = gesture.current.width;
     const page = currentPageIndexRef.current;
     let translateX = -page * pageWidth + dx;
     const minTranslateX = -Math.max(0, pageCount - 1) * pageWidth;
@@ -4217,7 +4239,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
     s.deltaX = dx;
     setSwipeDrag(translateX + page * pageWidth);
-  }, [editMode, getSwipePageWidth, pageCount, setSwipeDrag]);
+  }, [editMode, pageCount, setSwipeDrag]);
 
   const handleSwipeEnd = useCallback((e: React.PointerEvent) => {
     // Clear long-press
@@ -4270,12 +4292,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
     const dx = s.deltaX;
     s.deltaX = 0;
-    const pageWidth = getSwipePageWidth();
+    const pageWidth = gesture.current.width;
     const swipeThreshold = Math.max(SWIPE_MIN_THRESHOLD, pageWidth * SWIPE_THRESHOLD_RATIO);
 
     const page = currentPageIndexRef.current;
     let targetPageIndex = page;
-    if (Math.abs(dx) > swipeThreshold) {
+    if (e.type !== "pointercancel" && (Math.abs(dx) > swipeThreshold || (Math.abs(dx)>30 && Math.abs(dx)/Math.max(1,e.timeStamp-gesture.current.start)>0.55))) {
       targetPageIndex = Math.min(Math.max(0, pageCount - 1), Math.max(0, page + (dx < 0 ? 1 : -1)));
     }
 
@@ -4284,7 +4306,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
     setSwipeDrag(0);
     if (targetPageIndex !== page) setCurrentPageIndex(targetPageIndex);
-  }, [editMode, getSwipePageWidth, pageCount, setSwipeDrag]);
+  }, [editMode, pageCount, setSwipeDrag]);
 
   const handleCloseXiaohongshu = useCallback((isBusy?: boolean) => {
     const shouldKeepMounted = isBusy ?? xiaohongshuBusy;
@@ -4922,11 +4944,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                       style={{ "--swipe-page": boundedCurrentPageIndex } as CSSProperties}
                     >
                       {pageKeys.map((pageKey, pageIndex) => {
-                        const pageNum = getDesktopPageNumber(pageKey) || pageIndex + 1;
-                        const pageIcons = layout[pageKey] ?? [];
-                        const pageWidgets = widgets.filter((w) => w.page === pageNum);
-                        const pageIconPositions = computeIconPositions(pageIcons, pageWidgets);
-
+                        const {pageIcons,pageWidgets,pageIconPositions}=pageLayouts[pageIndex];
                         return (
                           <section
                             key={pageKey}

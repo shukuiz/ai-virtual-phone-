@@ -110,7 +110,7 @@ const canBindRegexInApp = (appId: string | null | undefined): boolean => (
     Boolean(appId && (REGEX_BINDABLE_APP_IDS.includes(appId as ContentAppId) || isCustomAppBindingId(appId)))
 );
 
-export function BindingManager() {
+export function BindingManager({ auxiliaryOnly = false }: { auxiliaryOnly?: boolean } = {}) {
     const { setSubpageTitle, setOverrideBack } = useContext(SettingsContext);
 
     const [config, setConfig] = useState<BindingConfig>({ globalDefaults: {}, characterBindings: [] });
@@ -281,6 +281,7 @@ export function BindingManager() {
 
     // Navigation management
     useEffect(() => {
+        if (auxiliaryOnly) return;
         if (level === "global") {
             setOverrideBack(null);
             setSubpageTitle(null);
@@ -300,7 +301,7 @@ export function BindingManager() {
                 setSelectedAppId(null);
             });
         }
-    }, [level, selectedCharId, selectedAppId, characters, customApps, setSubpageTitle, setOverrideBack]);
+    }, [auxiliaryOnly, level, selectedCharId, selectedAppId, characters, customApps, setSubpageTitle, setOverrideBack]);
 
     const persist = (newConfig: BindingConfig) => {
         setConfig(newConfig);
@@ -1137,6 +1138,17 @@ export function BindingManager() {
         );
     };
 
+    if (auxiliaryOnly) return <>
+                        <div className="flex flex-col gap-3">
+                            {renderAuxSelect("memorySummaryApiConfigId", "记忆总结 API")}
+                            {renderAuxSelect("embeddingApiConfigId", "向量召回 API")}
+                            {renderAuxSelect("mixologyApiConfigId", "独家特调 API")}
+                            {renderAuxSelect("mascotApiConfigId", "小卷助手 API")}
+                            {renderAuxSelect("qaApiConfigId", "工坊 API")}
+                            {renderAuxSelect("reasoningTranslateApiConfigId", "思维链翻译 API")}
+                        </div>
+      {renderAuxPickerDialog()}
+    </>;
     return (
         <div className="flex flex-col gap-[24px]">
             {/* Level 1: Global defaults + character action */}
@@ -1157,17 +1169,6 @@ export function BindingManager() {
                         {renderGlobalSlotCards()}
                     </section>
 
-                    <section className="flex flex-col gap-3">
-                        <p className="settings-menu-section-title">Auxiliary API</p>
-                        <div className="flex flex-col gap-3">
-                            {renderAuxSelect("memorySummaryApiConfigId", "记忆总结 API")}
-                            {renderAuxSelect("embeddingApiConfigId", "向量召回 API")}
-                            {renderAuxSelect("mixologyApiConfigId", "独家特调 API")}
-                            {renderAuxSelect("mascotApiConfigId", "小卷助手 API")}
-                            {renderAuxSelect("qaApiConfigId", "工坊 API")}
-                            {renderAuxSelect("reasoningTranslateApiConfigId", "思维链翻译 API")}
-                        </div>
-                    </section>
                 </>
             )}
             {renderGlobalPickerSheet()}

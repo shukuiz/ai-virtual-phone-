@@ -1,3 +1,4 @@
+import { cacheOptions } from "./prompt-cache";
 import type { LLMContentPart, LLMMessage } from "./llm-prompt-assembler";
 import type { ApiConfig, PresetConfig } from "./settings-types";
 import {
@@ -585,10 +586,11 @@ function buildAnthropicRequest(
     if (preset && enabled.has("top_p")) body.top_p = preset.top_p ?? 1;
     if (enabled.has("top_k")) body.top_k = preset?.top_k ?? 0;
     if (system) {
-        const dynamic = system.indexOf("时间背景（仅在话题相关时参考）：");
+        const cache = cacheOptions();
+        const dynamic = system.search(/时间背景（仅在话题相关时参考）：|<(?:memoryLongTerm|memory_long_term|calendarSchedule|calendar_schedule)>/i);
         const stable = dynamic > 0 ? system.slice(0, dynamic) : "";
         // Avoid caching tiny prompts and keep relay compatibility.
-        body.system = isNativeAnthropicApi(config) && stable.length >= 4096
+        body.system = cache.enabled && cache.stable && isNativeAnthropicApi(config) && stable.length >= 4096
             ? [{ type: "text", text: stable, cache_control: { type: "ephemeral" } }, { type: "text", text: system.slice(dynamic) }]
             : system;
     }

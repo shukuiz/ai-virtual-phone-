@@ -22,10 +22,12 @@ const cardIconStyle = (color: string): CSSProperties => ({
 
 /* ── 2-column card grid ── */
 export function CardGrid({
+  expandedId,
   items,
   label,
   labelClassName,
 }: {
+  expandedId?: string;
   items: CardItem[];
   label?: string;
   labelClassName?: string;
@@ -39,6 +41,7 @@ export function CardGrid({
           return (
             <button
               key={item.id}
+              aria-expanded={item.id==="auxiliary" ? expandedId===item.id : undefined}
               className="app-card card-card"
               type="button"
               onClick={item.onClick}
@@ -53,7 +56,7 @@ export function CardGrid({
                 <span className="card-label">{item.label}</span>
                 {item.desc && <span className="card-desc">{item.desc}</span>}
               </span>
-              <ChevronRight size={16} strokeWidth={1.5} className="card-card-chevron" aria-hidden="true" />
+              <ChevronRight style={item.id===expandedId ? {transform:"rotate(90deg)"} : undefined} size={16} strokeWidth={1.5} className="card-card-chevron" aria-hidden="true" />
             </button>
           );
         })}

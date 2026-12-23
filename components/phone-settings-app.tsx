@@ -16,6 +16,7 @@ import { DataManagement } from "./settings/data-management";
 import { UserIdentitySettings } from "./settings/user-identity";
 import { AboutDeclaration } from "./settings/about-declaration";
 import { KeepAliveDisplaySettings } from "./settings/keep-alive-display-settings";
+import { CacheSettings } from "./settings/cache-settings";
 import { BindingManager } from "./settings/binding-manager";
 import { WeixinSettings } from "./settings/weixin-settings";
 import { CloudServicesPage } from "./settings/cloud-services-setup";
@@ -44,6 +45,7 @@ type SettingsPageProps = {
 
 type SubPage =
     | "main"
+    | "cache"
     | "api"
     | "voice"
     | "imageGeneration"
@@ -63,6 +65,7 @@ type SubPage =
 
 const SETTINGS_MENU = [
     { id: "api", icon: HardDrive, label: "API 设置", desc: "大模型接口", iconColor: BINDING_ACCENTS.api , glass: "api" },
+    { id: "cache", icon: Activity, label: "缓存管理", desc: "提示词缓存与用量", iconColor: BINDING_ACCENTS.api, glass: "api" },
     { id: "voice", icon: Mic, label: "语音 API", desc: "语音合成", iconColor: BINDING_ACCENTS.voice , glass: "voice" },
     { id: "imageGeneration", icon: Image, label: "图像生成 API", desc: "模型、参考图与提示词", iconColor: CONTENT_APP_ACCENTS.moments , glass: "image-generation" },
     { id: "presets", icon: Fingerprint, label: "预设", desc: "角色预设", iconColor: BINDING_ACCENTS.preset , glass: "presets" },
@@ -107,6 +110,7 @@ const logoutIconStyle = {
 } as CSSProperties;
 
 export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
+    const [auxOpen,setAuxOpen] = useState(false);
     const [currentPage, setCurrentPage] = useState<SubPage>("main");
     const [subpageTitle, setSubpageTitle] = useState<string | null>(null);
     const [subpageRightActions, setSubpageRightActions] = useState<Record<string, ReactNode>>({});
@@ -302,6 +306,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
 
     const renderSubPage = () => {
         switch (currentPage) {
+            case "cache": return <CacheSettings />;
             case "api":
                 return <ApiSettings />;
             case "voice":
@@ -403,8 +408,14 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         <CardGrid
                             label="API Config"
                             labelClassName="settings-menu-section-title"
-                            items={SETTINGS_MENU.filter(item => ["api", "voice"].includes(item.id)).map(makeCardItem)}
+                            items={[...SETTINGS_MENU.filter(item => ["api", "cache", "voice"].includes(item.id)).map(makeCardItem),
+                                { ...makeCardItem(bindingItem), id:"auxiliary", label:"辅助 API", desc:auxOpen?"收起":"记忆、向量、工坊等", onClick:()=>setAuxOpen(v=>!v) }]}
+                            expandedId={auxOpen ? "auxiliary" : undefined}
                         />
+                        {auxOpen && <section className="rounded-2xl bg-[var(--c-card)] p-3">
+                            <BindingManager auxiliaryOnly />
+                            <button type="button" className="ui-btn ui-btn-outline mt-3" onClick={()=>setCurrentPage("api")}>管理或添加 API 配置</button>
+                        </section>}
                         <div className="settings-data-rules-section">
                             <h3 className="settings-menu-section-title">Data & Rules</h3>
                             <div className="mt-[10px] flex flex-col gap-3">

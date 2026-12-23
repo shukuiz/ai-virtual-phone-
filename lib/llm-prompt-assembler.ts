@@ -1,3 +1,4 @@
+import { orderContext, promptClock } from "./prompt-cache";
 // lib/llm-prompt-assembler.ts
 
 import { Character } from "./character-types";
@@ -301,6 +302,7 @@ function resolveTimeAware(value?: boolean): boolean {
 }
 
 function applyTimeContextToMacroEngine(engine: MacroEngine, timeContext: CharacterTimeContext): void {
+    engine.promptNow = promptClock();
     engine.timeContext = timeContext.timeContext;
     engine.systemTimeZone = timeContext.systemTimeZone;
     engine.characterTime = timeContext.characterTime;
@@ -1206,6 +1208,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
 
     // --- Aggregate into final LLM messages ---
     // 走预设时只合并相邻的历史消息：预设条目本来就靠 role 交替表达结构，不能合。
+    orderContext(blocks, beforeHistoryDepth);
     const finalPayload: LLMMessage[] = [];
     blocks.forEach(b => {
         const inputCtx: RegexContext = b.fromHistory
@@ -2424,6 +2427,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
     });
 
     // Aggregate into final LLM messages
+    orderContext(blocks, beforeHistoryDepth);
     const finalPayload: LLMMessage[] = [];
     blocks.forEach(b => {
         const inputCtx: RegexContext = b.fromHistory
