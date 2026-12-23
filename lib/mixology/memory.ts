@@ -417,3 +417,12 @@ export async function redoMixMemory(sessionId: string, entryId: string, apiConfi
         emitChange(sessionId);
     }
 }
+
+export function forkMemory(source: string, target: string, turns: MixTurn[], full: boolean) {
+    const m = loadSessionMemory(source);
+    const ids = new Set(turns.map(t => t.id));
+    const entries = m.entries.filter(e => ids.has(e.fromTurnId) && ids.has(e.throughTurnId));
+    saveSessionMemory(target, { config:m.config, prompts:m.prompts, entries,
+        throughTurnId: full && m.throughTurnId && ids.has(m.throughTurnId)
+            ? m.throughTurnId : entries.at(-1)?.throughTurnId });
+}

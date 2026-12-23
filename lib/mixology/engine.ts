@@ -11,7 +11,7 @@ import type { ApiConfig, PresetConfig } from "../settings-types";
 import type { MixHookSection } from "./mechanism-protocol";
 import { applyMixMacros, assembleMixPrompt, MIX_DEFAULT_USER_NAME, MIX_ENCORE_CLOSE, MIX_ENCORE_OPEN, MIX_TICKET_CLOSE, MIX_TICKET_OPEN, mixNamedOpen, type MixAssembledPrompt } from "./assembler";
 import { applyMixFilterRules, extractMixBlocks, type MixExtractedBlock } from "./prose";
-import { buildMixLongMemory, maybeSummarizeMixMemory, resolveMixMemoryConfig, resolveMixMemoryPrompt } from "./memory";
+import { forkMemory, buildMixLongMemory, maybeSummarizeMixMemory, resolveMixMemoryConfig, resolveMixMemoryPrompt } from "./memory";
 import { buildMixRecap, replaceMixSummary } from "./summary";
 import { splitMixThink, splitMixThinkStreaming } from "./think";
 import { loadMixFloatPresetOn, loadMixSummaryDefault, loadMixSummaryRounds } from "./prefs";
@@ -640,7 +640,8 @@ async function runMixGeneration(
         : undefined;
     // 发请求用的这份：独家特调单独调过参数就套上，外面的预设不动
     const callPreset = applyMixGenParams(preset);
-    const messages = buildMixMessages(working, assembled, combinedNudge, buildFeedResolver(working, tickets, encores), hookLastReply, presetBlocks);
+    const clues=working.clues?.filter(c=>!c.done).map(c=>c.text).join("\n");
+    const messages = buildMixMessages(working, assembled, clues?[combinedNudge,"待回收伏笔，情节合适时自然呼应：",clues].filter(Boolean).join("\n"):combinedNudge, buildFeedResolver(working, tickets, encores), hookLastReply, presetBlocks);
     // skipTimestampStrip：特调是"所见即模型所写"，不走聊天那套幻觉时间戳剥离——
     // 那个剥离器在流式时会扣住尾部 64 字等括号闭合，机括的末尾标记行会整行压在里面不出来
     const llmOptions = { appId: MIX_PROMPT_APP_ID, appTags: MIX_PROMPT_TAGS, skipOutputRegex: true, skipTimestampStrip: true, signal };
@@ -653,7 +654,7 @@ async function runMixGeneration(
     //（partialError 是那次掐断或报错，什么都没留下时照旧抛它；cutError 只记超时 / 断线，界面要标「没写完」）
     let partialError: unknown = null;
     let cutError: unknown = null;
-    if (onDelta) {
+    if (onDelta && working.streamReply !== false) {
         let got = false;
         let partial = "";
         try {
@@ -1334,4 +1335,23 @@ export function undoMixLastRound(sessionId: string): MixSession {
     const updated = withRolledBackState(current, current.turns.slice(0, lastUserIdx));
     saveMixSession(updated);
     return updated;
+}
+
+export function forkStory(source:string, point:string|undefined, name:string, independent=false) {
+    const s = getMixSession(source);
+    if (!s) throw Error("原局已删除");
+    const end = point ? s.turns.findIndex(t=>t.id===point)+1 : s.turns.length;
+    if (point && !end) throw Error("原节点已变动");
+    const turns = s.turns.slice(0,end);
+    const full = end===s.turns.length;
+    const next:MixSession = {
+        ...(full ? s : withRolledBackState(s,turns)),
+        id:createMixId("mixsess"), createdAt:Date.now(), note:name,
+        tree: independent ? undefined : { root:s.tree?.root ?? s.id, parent:s.id, end },
+        ...(!full ? {mechanismStore:lastMixStoreSnapshot(turns) ?? {}, mechanismStorePrev:undefined,
+            mechanismStorePrevTurn:undefined, dialogueButtons:undefined, clues:undefined, sideChat:undefined} : {})
+    };
+    saveMixSession(next);
+    forkMemory(source,next.id,turns,full);
+    return next.id;
 }

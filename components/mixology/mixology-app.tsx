@@ -639,6 +639,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             <div className="mixology-app">
                 <SessionCustomCSS css={appCss} scope=".mixology-app" nightKey={nightSlotKeys.mixology} />
                 <MixologyGame
+                    key={playing} onSwitch={setPlaying}
                     sessionId={playing}
                     onBack={() => { setPlaying(null); refresh(); }}
                     onToast={showToast}

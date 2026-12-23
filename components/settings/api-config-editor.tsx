@@ -295,6 +295,10 @@ export function ApiConfigEditorSheet({
                                         />
                                     )}
                                 </div>
+                                {(() => {
+                                    const hint = config.defaultModel.trim().match(/[-_/@](0[.]\d+)$/)?.[1];
+                                    return hint && Number(hint)>0 ? <small>模型名末尾可能标价 {hint}，请向服务商核对单位和计费方式。</small> : null;
+                                })()}
                             </div>
 
                             <div className="flex gap-3 mt-1">

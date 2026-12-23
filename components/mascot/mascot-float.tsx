@@ -68,6 +68,22 @@ function isHiddenMascotPlaceholder(msg: MascotMsg): boolean {
   return msg.role === "mascot" && !!msg.displayText && /^（(调用工具中|无内容)/.test(msg.displayText);
 }
 
+async function importMascotResult(raw:string){
+  try {
+    const {parseMixRecipeFile,parseMixMaterialsFromJson,importMixRecipePack,mixTrustedMechanismNames}=await import("@/lib/mixology/transfer");
+    const {saveMixMaterial,MIX_CABINET_UPDATED_EVENT}=await import("@/lib/mixology/storage");
+    const {createMixId}=await import("@/lib/mixology/types");
+    const pack=parseMixRecipeFile(raw);
+    const items=pack?.materials??parseMixMaterialsFromJson(raw);
+    if(mixTrustedMechanismNames(items).length)throw Error("含信任模式代码，请从酒柜文件导入并审核。");
+    if(!window.confirm("导入到独家特调？"+[pack?.recipe.name,...items.map(m=>m.name)].filter(Boolean).join("、")))return;
+    if(pack)importMixRecipePack(pack);
+    else items.forEach(m=>saveMixMaterial({...m,id:createMixId("mixmat")}));
+    window.dispatchEvent(new Event(MIX_CABINET_UPDATED_EVENT));
+    window.alert("已导入独家特调");
+  }catch(e){window.alert(String(e))}
+}
+
 function getMascotMessageText(msg: MascotMsg): string {
   return msg.displayText || msg.text || "";
 }
@@ -1081,6 +1097,11 @@ export function MascotFloat() {
             </div>
           )}
           {getMascotMessageText(msg) && <span>{getMascotMessageText(msg)}</span>}
+          {msg.role==="mascot"&&Array.from(getMascotMessageText(msg).matchAll(/```(?:json)?\s*([\s\S]*?)```|^\s*([\[{][\s\S]*[\]}])\s*$/gi)).map((match,i)=>{
+            const block=(match[1]||match[2]||"").trim();
+            return <div key={i}><button onClick={()=>navigator.clipboard.writeText(block).catch(()=>window.prompt("复制",block))}>复制此块</button>
+            {/^[\[{]/.test(block)&&<button onClick={()=>void importMascotResult(block)}>　导入特调</button>}</div>
+          })}
         </div>
       </div>
     );
@@ -2215,6 +2236,12 @@ export function MascotFloat() {
                         </button>
                       </div>
                     )}
+                    <details>
+                      <summary>小卷任务记录（本次会话）</summary>
+                      <div style={{maxHeight:220,overflow:"auto"}}>
+                      {mascotMessages.map((m,i)=>m.role==="tool"?<p key={i}>{m.toolSuccess===undefined?"进行中":m.toolSuccess?"完成":"失败"} · {m.toolDisplayName||m.toolName} {getMascotMessageText(m).slice(0,150)}</p>:m.role==="user"?<button key={i} onClick={()=>setChatInput(getMascotMessageText(m))}>{getMascotMessageText(m).slice(0,80)} ↗</button>:null)}
+                      </div>
+                    </details>
                     <button
                       type="button"
                       className="mascot-clear-tools-btn"

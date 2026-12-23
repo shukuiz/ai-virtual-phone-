@@ -1,4 +1,5 @@
 "use client";
+import { requestSideChat, StoryTools, WaitClock } from "./story-tools";
 import { MixBookPicker, MixBookSlot, MIX_BOOK_SLOT } from "./worldbook-picker";
 import { visibleCardRules } from "@/lib/mixology/card-regex";
 
@@ -43,6 +44,7 @@ import { disposeMixSandboxesForMaterial } from "@/lib/mixology/mechanism-runtime
 const liveMixGames = new Set<string>();
 
 type GameProps = {
+    onSwitch:(id:string)=>void;
     sessionId: string;
     onBack: () => void;
     onToast: (message: string) => void;
@@ -252,9 +254,10 @@ function StateBar({ state }: { state: MixState }) {
     );
 }
 
-export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
+export function MixologyGame({ onSwitch, sessionId, onBack, onToast }: GameProps) {
     const [session, setSession] = useState<MixSession | null>(() => getMixSession(sessionId));
     const [input, setInput] = useState("");
+    const [tools,setTools]=useState<string|null>(null);
     const [busy, setBusy] = useState(false);
     /**
      * 上一次生成失败：挂在失败时对局的最后一条上（通常是你刚发的那句），
@@ -1014,6 +1017,18 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
             if (stoppedRef.current) onToast("已停止输出");
             // 写到一半超时 / 断线：写出来的已经存下了，在这条下面标「没写完」
             const cut = result && typeof result === "object" && "cutOff" in result ? (result as { cutOff?: string; turn?: { id: string } }) : null;
+            const story=getMixSession(sessionId);
+            if (story?.proactiveChat && opts?.send && !cut?.cutOff && !controller.signal.aborted && story.turns.at(-1)?.role==="assistant") {
+                try {
+                    const sideChat=await requestSideChat(story,"",true,controller.signal);
+                    const latest=getMixSession(sessionId);
+                    if(latest && !controller.signal.aborted && latest.turns.at(-1)?.id===story.turns.at(-1)?.id){
+                        saveMixSession({...latest,sideChat});
+                        commit();
+                        onToast("聊天室有新消息");
+                    }
+                } catch { if(!controller.signal.aborted)onToast("主动消息生成失败，剧情已保存"); }
+            }
             if (cut?.cutOff && cut.turn && !stoppedRef.current) setFailure({ turnId: cut.turn.id, message: cut.cutOff, cut: true });
         } catch (error) {
             commit();
@@ -1358,6 +1373,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         const turn = session.turns[idx];
         if (!turn) return [];
         const isLast = idx === session.turns.length - 1;
+        const fork:TurnMenuItem={key:"fork",label:"分支",icon:<Plus size={17}/>,onSelect:()=>setTools(turnId)};
         const copy: TurnMenuItem = { key: "copy", label: "复制", icon: <Copy size={17} />, onSelect: () => copyTurn(turn) };
         const edit: TurnMenuItem = { key: "edit", label: "编辑", icon: <Pencil size={17} />, onSelect: () => setEditing({ id: turn.id, draft: mixTurnRawText(turn) }) };
         const retell: TurnMenuItem = { key: "retell", label: "重说", icon: <RotateCcw size={17} />, onSelect: () => askRetell(turn.id) };
@@ -1373,13 +1389,13 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         };
         // 系统指令：删（只删这一张）/ 复制 / 编辑；排在最后时可以续写——不用开口，让角色照着指令接着写
         if (turn.role === "system") {
-            return [del, copy, edit, ...(isLast ? [cont] : [])];
+            return [del, copy, fork, edit, ...(isLast ? [cont] : [])];
         }
         if (turn.role === "user") {
             // 删你这句 = 留到它前一条为止；它前面一条都没有（没开场白的第一句）就不给删
             return [
                 ...(idx > 0 ? [del] : []),
-                copy,
+                copy, fork,
                 ...(isLast ? [] : [{ key: "rewind", label: "回溯", icon: <History size={17} />, onSelect: () => setConfirm({ type: "rewind", turnId: turn.id }) }]),
                 edit,
                 retell,
@@ -1390,7 +1406,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         return [
             del,
             ...(opening ? [] : [retell]),
-            copy,
+            copy, fork,
             edit,
             ...(isLast ? [cont] : []),
         ];
@@ -1610,10 +1626,11 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
         <div className="mix-game mix-garnish-scope" style={stateCssVars} ref={gameRef}>
             {/* 装饰是可分享材料里唯一直接进主文档的代码，注入前先收口到本画面 */}
             {assets.garnishCss ? <style>{scopeMixCss(assets.garnishCss)}</style> : null}
+            {tools!==null&&!busy&&<StoryTools s={session} point={tools} close={()=>setTools(null)} jump={onSwitch} update={setSession} copy={copyText} toast={onToast}/>}
             <div className="mix-game-bg" style={bgStyle} />
             <div className="mix-game-header">
                 <button type="button" className="mix-icon-btn" onClick={onBack} aria-label="返回"><ChevronLeft size={20} /></button>
-                <div className="mix-game-title">{session.charName}</div>
+                <button type="button" className="mix-game-title" disabled={busy} onClick={()=>setTools("")} aria-label="世界树与故事工具">{session.charName} {busy?<WaitClock/>:"⌄"}</button>
                 {slotGroups.header.map(({ material, layout }) => (
                     <button
                         key={material.id}
