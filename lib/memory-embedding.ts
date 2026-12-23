@@ -38,7 +38,7 @@ export function resolveEmbeddingModel(apiConfig: Pick<ApiConfig, "provider" | "d
 export async function generateEmbedding(
     text: string,
     apiConfig: ApiConfig,
-    options: { throwOnError?: boolean } = {}
+    options: { throwOnError?: boolean; signal?: AbortSignal } = {}
 ): Promise<number[] | null> {
     const fail = (message: string): null => {
         if (options.throwOnError) throw new Error(message);
@@ -62,6 +62,7 @@ export async function generateEmbedding(
     try {
         const res = await fetch(url, {
             method: "POST",
+            signal: options.signal,
             headers,
             body: JSON.stringify({
                 model: embeddingModel,

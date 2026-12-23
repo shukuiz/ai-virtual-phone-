@@ -675,6 +675,8 @@ export async function sendQaMessage(
         await callQaAgent(history, {
             partner: partner ? partnerPrompt(partner) : undefined,
             characterMemory,
+            recall: partner && binding.mode !== "off"
+                ? query => readQaBoundMemories(binding, query, true) : undefined,
             signal: controller.signal,
             autoCommit,
             context: contextForTurn,

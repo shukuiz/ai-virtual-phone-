@@ -7,7 +7,7 @@ import { loadCharacters } from "@/lib/character-storage";
 import { deleteMemoryEntry, loadMemoryEntries, saveMemoryEntry } from "@/lib/memory-storage";
 import type { MemoryEntry } from "@/lib/memory-types";
 import { qaPartnerBinding, selectQaPartner } from "@/lib/qa-chat-store";
-import type { QaMemoryBinding } from "@/lib/qa-character-memory";
+import { indexExperience, type QaMemoryBinding } from "@/lib/qa-character-memory";
 import "./qa-partner.css";
 
 type Partner = ReturnType<typeof loadCharacters>[number];
@@ -70,7 +70,7 @@ export function PartnerPanel({initial,close}:{initial:"pick"|"mem";close:()=>voi
     setBusy(true);
     try {
       if (remove) await deleteMemoryEntry(m.id);
-      else await saveMemoryEntry({...m,content:m.content.trim(),embedding:undefined,updatedAt:new Date().toISOString()});
+      else await saveMemoryEntry(await indexExperience({...m,content:m.content.trim(),updatedAt:new Date().toISOString()},binding.mode==="shared"));
       setEdit(null);
       window.dispatchEvent(new Event("qa-experience-change"));
     } catch {setError("操作失败，请重试");}
