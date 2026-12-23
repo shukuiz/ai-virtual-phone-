@@ -1,5 +1,6 @@
-import { readQaMemoryBinding, readQaBoundMemories, writeQaBoundMemory } from "./qa-character-memory";
-import { callQaAgent, compactQaContext, formatQaErrorMessage, type QaContextEntry } from "./qa-agent-engine";
+import { loadCharacters } from "./character-storage";
+import { partnerPrompt, writeQaMemoryBinding, type QaMemoryBinding, readQaMemoryBinding, readQaBoundMemories, writeQaBoundMemory } from "./qa-character-memory";
+import { summarizeQaExperience, callQaAgent, compactQaContext, formatQaErrorMessage, type QaContextEntry } from "./qa-agent-engine";
 import { QA_TOOLS, formatQaToolSubtitle, type QaCreatedContent, type QaProposedCommit } from "./qa-agent-tools";
 import { loadQaGithubConfig } from "./qa-github";
 import { commitQaFiles, revertQaCommit, type QaCommitResult } from "./qa-github-write";
@@ -72,6 +73,7 @@ export type QaMsg = {
 };
 
 export type QaSession = {
+    partnerId?: string;
     id: string;
     title: string;
     createdAt: number;
@@ -339,7 +341,7 @@ export async function hydrateQaChat(): Promise<void> {
                     get.onsuccess = () => {
                         const state = get.result as PersistedState | undefined;
                         if (state && Array.isArray(state.sessions)) {
-                            sessions = state.sessions.slice(0, MAX_SESSIONS);
+                            sessions = state.sessions.slice(0, MAX_SESSIONS).map(s => ({...s, partnerId:s.partnerId ?? readQaMemoryBinding().characterId}));
                             activeSessionId =
                                 state.activeSessionId && sessions.some((s) => s.id === state.activeSessionId)
                                     ? state.activeSessionId
@@ -380,10 +382,31 @@ function getActiveSession(): QaSession | null {
     return sessions.find((s) => s.id === activeSessionId) ?? null;
 }
 
+export function qaPartnerBinding(): QaMemoryBinding {
+    const saved = readQaMemoryBinding();
+    const id = getActiveSession()?.partnerId ?? saved.characterId;
+    return id === saved.characterId ? saved : {characterId:id, mode:"off"};
+}
+
+export function selectQaPartner(next: QaMemoryBinding) {
+    if (isGenerating || isCompacting) return false;
+    const old = getActiveSession();
+    const previous = qaPartnerBinding();
+    if (old && old.messages.length && previous.characterId !== next.characterId) {
+        updateSession(old.id, s => ({...s, partnerId:previous.characterId}));
+        createQaSession();
+    }
+    writeQaMemoryBinding(next);
+    const active = getActiveSession();
+    if (active) updateSession(active.id, s => ({...s, partnerId:next.characterId}));
+    return true;
+}
+
 export function createQaSession(): string {
     const session: QaSession = {
         id: makeId(),
         title: "新对话",
+        partnerId: readQaMemoryBinding().characterId,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         messages: [],
@@ -425,7 +448,7 @@ function resendTurnIds(session: QaSession, messageIndex: number): Set<string> {
 
 /** 返回无法安全重新生成的原因；null 表示这是一段无工具副作用的用户对话。 */
 export function getQaEditAndResendBlockReason(sessionId: string, msgId: string): string | null {
-    if (isGenerating || isCompacting) return "小坊正在执行或整理上下文，请等待当前任务完成。";
+    if (isGenerating || isCompacting) return "工坊正在执行或整理上下文，请等待当前任务完成。";
     const session = sessions.find((candidate) => candidate.id === sessionId);
     if (!session) return "会话已不存在。";
     const messageIndex = session.messages.findIndex((message) => message.id === msgId);
@@ -455,7 +478,7 @@ export function updateQaMessageContent(
     images?: string[],
     files?: QaTextAttachment[],
 ): QaMessageEditResult {
-    if (isGenerating || isCompacting) return { ok: false, reason: "小坊正在执行或整理上下文，请稍后再修改。" };
+    if (isGenerating || isCompacting) return { ok: false, reason: "工坊正在执行或整理上下文，请稍后再修改。" };
     if (!content.trim() && !images?.length && !files?.length) return { ok: false, reason: "消息内容不能为空。" };
     const filesError = validateQaTextAttachments(files);
     if (filesError) return { ok: false, reason: filesError };
@@ -568,6 +591,7 @@ export async function sendQaMessage(
         if (!session) return;
     }
     const sessionId = session.id;
+    const binding = qaPartnerBinding();
 
     const nextEntry: QaContextEntry = {
         role: "user",
@@ -593,6 +617,7 @@ export async function sendQaMessage(
 
     updateSession(sessionId, (s) => ({
         ...s,
+        partnerId: binding.characterId,
         title: s.messages.length === 0 ? autoTitle(trimmed || "（图片/附件）") : s.title,
         updatedAt: Date.now(),
         messages: [...s.messages, ...(options?.silentUser ? [] : [userMsg]), assistantMsg].slice(-MAX_MESSAGES_PER_SESSION),
@@ -638,15 +663,17 @@ export async function sendQaMessage(
     };
 
     try {
-        const history = (getActiveSession()?.messages ?? [])
+        const history = (sessions.find(s => s.id === sessionId)?.messages ?? [])
             .filter((m) => m.id !== assistantMsg.id && !m.error)
             .map((m) => ({ role: m.role, content: m.content }));
         const contextForTurn = sessionContext(sessions.find((s) => s.id === sessionId) ?? session);
 
         const autoCommit = loadQaGithubConfig()?.writeMode === "auto";
-        const binding = readQaMemoryBinding();
-        const characterMemory = await readQaBoundMemories(binding).catch(() => "");
+        const partner = binding.characterId ? loadCharacters().find(c => c.id === binding.characterId) : undefined;
+        if (binding.characterId && !partner) throw new Error("工作伙伴已不存在，请重新选择。");
+        const characterMemory = await readQaBoundMemories(binding, trimmed).catch(() => "");
         await callQaAgent(history, {
+            partner: partner ? partnerPrompt(partner) : undefined,
             characterMemory,
             signal: controller.signal,
             autoCommit,
@@ -771,7 +798,13 @@ export async function sendQaMessage(
             },
             { force: true },
         );
-        if (!controller.signal.aborted && !options?.silentUser) await writeQaBoundMemory(binding, trimmed, streamedContent).catch(() => {});
+        if (!controller.signal.aborted && !options?.silentUser && !images?.length && !files?.length && binding.mode === "shared") {
+            const recent = session.messages.filter(m => !m.error && !m.files?.length && !m.images?.length)
+                .slice(-4).map(m => (m.role === "user" ? "用户：" : "我：") + m.content);
+            void writeQaBoundMemory(binding, trimmed, streamedContent,
+                input => summarizeQaExperience(input, AbortSignal.timeout(30000)), assistantMsg.id, recent)
+                .catch(() => console.warn("工坊共同经历未保存"));
+        }
         // 全自动模式下提交已在工具内完成（commitNow）；这里只兜底处理提交失败留下的待办提案
         if (autoCommit && stagedCommit?.status === "pending" && !stagedCommit.error) {
             await applyQaCommit(assistantMsg.id);
