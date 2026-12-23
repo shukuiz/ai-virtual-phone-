@@ -1,4 +1,5 @@
 "use client";
+import { MixBookPicker, MixBookSlot, MIX_BOOK_SLOT } from "./worldbook-picker";
 import { BookShelf } from "./book-shelf";
 
 // 独家特调 · App 主壳：酒材/配方（官网在线共享页）/ 吧台（单槽轮盘调配）/
@@ -188,6 +189,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     const [openingPicker, setOpeningPicker] = useState<MixRecipe | null>(null);
     const [playing, setPlaying] = useState<string | null>(null);
     const [toast, setToast] = useState("");
+    const [bookPickerOpen, setBookPickerOpen] = useState(false);
     const [wheelIndex, setWheelIndex] = useState(0);
     const wheelRef = useRef<HTMLDivElement | null>(null);
     const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -768,7 +770,8 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                     <div className="mix-bar-stage" data-centered="true">
                         <div className="mix-bar-hint">左右滑动切换槽位 · 点击槽位选材料 · 一格可以叠多件</div>
                         <div className="mix-wheel" ref={wheelRef} onScroll={handleWheelScroll}>
-                            {MIX_SLOT_ORDER.map((kind) => {
+                            {[MIX_SLOT_ORDER[0], MIX_BOOK_SLOT, ...MIX_SLOT_ORDER.slice(1)].map((kind) => {
+                                    if (kind === MIX_BOOK_SLOT) return <MixBookSlot key={kind} items={cabinet} slots={barSlots} onClick={()=>setBookPickerOpen(true)}/>;
                                 const stack = slotMaterials[kind] ?? [];
                                 const chosen = stack[0];
                                 const extra = stack.length - 1;
@@ -828,7 +831,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                             })}
                         </div>
                         <div className="mix-wheel-dots">
-                            {MIX_SLOT_ORDER.map((kind, i) => (
+                            {[MIX_SLOT_ORDER[0], MIX_BOOK_SLOT, ...MIX_SLOT_ORDER.slice(1)].map((kind, i) => (
                                 <span className="mix-wheel-dot" data-active={i === wheelIndex ? "true" : undefined} key={kind} />
                             ))}
                         </div>
@@ -1374,6 +1377,9 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                 </div>
             ) : null}
 
+            {bookPickerOpen && <MixBookPicker items={cabinet} slots={barSlots}
+                onClose={()=>setBookPickerOpen(false)}
+                onChange={entries=>setBarSlots(prev=>({...prev, flavor:entries}))}/>}
             {/* 吧台选材 */}
             {slotEditor ? (
                 <MixSlotEditor

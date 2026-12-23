@@ -1,4 +1,5 @@
 "use client";
+import { MixBookPicker, MixBookSlot, MIX_BOOK_SLOT } from "./worldbook-picker";
 import { visibleCardRules } from "@/lib/mixology/card-regex";
 
 // 独家特调 · 对局画面：角色封面打底 + 三段蒙版，AI 正文无气泡全宽、
@@ -11,7 +12,7 @@ import { addMixInstruction, clearMixTurns, continueMix, deleteMixInstruction, lo
 import { MIX_MEMORY_EVENT, mixSessionMemoryOwn, resolveMixMemoryConfig } from "@/lib/mixology/memory";
 import { loadMixQuickInstructions, saveMixQuickInstructions } from "@/lib/mixology/prefs";
 import { extractMixSummary, listMixSummaryRows, stripMixSummary, stripMixSummaryStreaming } from "@/lib/mixology/summary";
-import { findMixConnector, getMixMaterial, getMixSession, isMixBuiltinId, listMixPickables, loadMixSessionBg, MIX_CABINET_UPDATED_EVENT, patchMixSessionMeta, resolveMixRecipeMaterials, saveMixMaterial, saveMixSession, saveMixSessionBg } from "@/lib/mixology/storage";
+import { findMixConnector, loadMixCabinet, getMixMaterial, getMixSession, isMixBuiltinId, listMixPickables, loadMixSessionBg, MIX_CABINET_UPDATED_EVENT, patchMixSessionMeta, resolveMixRecipeMaterials, saveMixMaterial, saveMixSession, saveMixSessionBg } from "@/lib/mixology/storage";
 import { loadApiConfigs } from "@/lib/settings-storage";
 import { AppApiPickerDialog } from "@/components/settings/app-api-picker-dialog";
 import { applyMixMacros, MIX_DEFAULT_USER_NAME } from "@/lib/mixology/assembler";
@@ -344,6 +345,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
     // 编辑弹窗标题旁 ⓘ 的开合，同酒柜：每次打开都从收起开始
     const [matGuideOpen, setMatGuideOpen] = useState(false);
     useEffect(() => { setMatGuideOpen(false); }, [matEditor]);
+    const [bookPickerOpen, setBookPickerOpen] = useState(false);
     const [wheelIndex, setWheelIndex] = useState(0);
     /**
      * 酒柜外部变更计数：小卷（吉祥物工具）改完材料会广播这个事件，对局里的
@@ -2265,7 +2267,8 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                                 ) : null}
                             </div>
                             <div className="mix-wheel" ref={wheelRef} onScroll={handleWheelScroll}>
-                                {MIX_SLOT_ORDER.map((kind) => {
+                                {[MIX_SLOT_ORDER[0], MIX_BOOK_SLOT, ...MIX_SLOT_ORDER.slice(1)].map((kind) => {
+                                    if (kind === MIX_BOOK_SLOT) return <MixBookSlot key={kind} items={loadMixCabinet()} slots={session.recipe.slots} onClick={()=>setBookPickerOpen(true)}/>;
                                     const stack = mixSlotEntries(session.recipe.slots, kind);
                                     const mat = stack[0] ? getMixMaterial(stack[0].materialId) : null;
                                     const extra = stack.length - 1;
@@ -2319,7 +2322,7 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                                 })}
                             </div>
                             <div className="mix-wheel-dots">
-                                {MIX_SLOT_ORDER.map((kind, i) => (
+                                {[MIX_SLOT_ORDER[0], MIX_BOOK_SLOT, ...MIX_SLOT_ORDER.slice(1)].map((kind, i) => (
                                     <span className="mix-wheel-dot" data-active={i === wheelIndex ? "true" : undefined} key={kind} />
                                 ))}
                             </div>
@@ -2328,6 +2331,9 @@ export function MixologyGame({ sessionId, onBack, onToast }: GameProps) {
                 </div>
             ) : null}
 
+            {bookPickerOpen && <MixBookPicker items={loadMixCabinet()} slots={session.recipe.slots}
+                onClose={()=>setBookPickerOpen(false)}
+                onChange={entries=>writeSlot("flavor",entries)}/>}
             {/* 局内叠层编辑：与吧台同一套（排序 / 生效条件 / 移除），改动即存、下一轮生效 */}
             {slotEdit ? (
                 <MixSlotEditor
