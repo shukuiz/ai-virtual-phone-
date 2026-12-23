@@ -1,5 +1,6 @@
 "use client";
 
+import { diagnosis } from "@/lib/cache-metrics";
 import { useState, useEffect, useMemo, type CSSProperties } from "react";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import { NightSideTabs, useNightDraft } from "@/components/ui/night-side-tabs";
@@ -890,6 +891,7 @@ function ApiLogViewer({ onBack }: { onBack: () => void }) {
 
                                         {isOpen && (
                                             <div className="api-log-panel">
+                                                <p className="menu-desc">{diagnosis(log,logs)}</p>
                                                 <div className="font-bold px-1 pt-3 pb-2 text-[var(--c-warning)]">
                                                     Prompt ({log.messages.length} 条消息)
                                                 </div>

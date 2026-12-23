@@ -2439,6 +2439,7 @@ export function replaceResponseBatchWithParts(
         reasoningText?: string;
         stateValues?: StateValue[];
         freshStateValues?: StateValue[];
+        existingBatch?: ChatMessage[];
         /** 面板挂在第几条（缺省第 0 条；调用方跳过拍一拍/通话留痕这类不显示面板的消息） */
         metaPartIndex?: number;
         toolCallContent?: string;
@@ -2446,7 +2447,7 @@ export function replaceResponseBatchWithParts(
 ): ChatMessage[] {
     if (parts.length === 0) return [];
 
-    const batchMessages = _loadAllMessages()
+    const batchMessages = options?.existingBatch ?? _loadAllMessages()
         .filter(m => m.sessionId === sessionId && m.responseBatchId === responseBatchId)
         .sort(compareChatMessages);
     if (batchMessages.length === 0) return [];

@@ -8,6 +8,7 @@ import { DEFAULT_QUICK_REACTIONS } from "./chat-reactions";
 const TRIM_SENTINEL = "\x00TRIM\x00";
 
 export class MacroEngine {
+    promptNow?: Date;
     localVars: Map<string, string> = new Map();
     globalVars: Map<string, string> = new Map();
     charName: string;
@@ -252,7 +253,7 @@ export class MacroEngine {
 
         // time — shortcut for current datetime like "2026年3月2日15:40"
         if (body === "time") {
-            const now = new Date();
+            const now = this.promptNow ?? new Date();
             return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
         }
 
@@ -330,10 +331,10 @@ export class MacroEngine {
         // timestamp:FORMAT
         if (body.startsWith("timestamp:")) {
             const format = body.substring(10).trim();
-            return formatTimestamp(format);
+            return formatTimestamp(format,this.promptNow);
         }
         if (body === "timestamp") {
-            return new Date().toISOString();
+            return (this.promptNow ?? new Date()).toISOString();
         }
 
         // Unrecognized macro — leave as-is (return with braces so it doesn't loop)
@@ -348,8 +349,7 @@ export function postProcessTrim(text: string): string {
 }
 
 /** Simple timestamp formatter. Supports common tokens: YYYY, MM, DD, HH, mm, ss, etc. */
-function formatTimestamp(format: string): string {
-    const now = new Date();
+function formatTimestamp(format: string, now = new Date()): string {
     const pad = (n: number, len = 2) => String(n).padStart(len, "0");
 
     return format

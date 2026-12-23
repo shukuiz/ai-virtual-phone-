@@ -1289,6 +1289,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const offlineStreamFrameRef = useRef(0);
     const [activeOfflineTarget, setActiveOfflineTarget] = useState<OfflineActionTarget | null>(null);
     const [editingOfflineTarget, setEditingOfflineTarget] = useState<OfflineActionTarget | null>(null);
+    const offlineEditRef = useRef<HTMLTextAreaElement>(null);
     const [editingOfflineContent, setEditingOfflineContent] = useState("");
     const [regexRevision, setRegexRevision] = useState(0);
     // Whether there are unsent user messages waiting for AI generation
@@ -1710,9 +1711,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [voicePlayRequest, setVoicePlayRequest] = useState<{ id: string; nonce: number } | null>(null);
     const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
     const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+    const editingContentRef = useRef<HTMLTextAreaElement>(null);
     const [editingContent, setEditingContent] = useState("");
     const [editingResponseBatchId, setEditingResponseBatchId] = useState<string | null>(null);
     const [editingResponseRoundId, setEditingResponseRoundId] = useState<string | null>(null);
+    const editingResponseContentRef = useRef<HTMLTextAreaElement>(null);
     const [editingResponseContent, setEditingResponseContent] = useState("");
     const [expandedVoiceCallIds, setExpandedVoiceCallIds] = useState<Set<string>>(new Set());
     const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
@@ -5088,7 +5091,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
 
     const handleOfflineEditSave = () => {
         if (!editingOfflineTarget) return;
-        const content = editingOfflineContent.trim();
+        const content = offlineEditRef.current?.value.trim() ?? "";
         const turn = offlineTurns.find(item => item.id === editingOfflineTarget.turnId);
         if (!turn) {
             setEditingOfflineTarget(null);
@@ -5272,6 +5275,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     };
 
     const handleEditMessageSave = () => {
+        const editingContent = editingContentRef.current?.value ?? "";
         if (!editingMessageId || !editingContent.trim()) {
             setEditingMessageId(null);
             setEditingContent("");
@@ -5396,6 +5400,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     };
 
     const handleEditResponseSave = () => {
+        const editingResponseContent = editingResponseContentRef.current?.value ?? "";
         if (!editingResponseContent.trim()) {
             setEditingResponseBatchId(null);
             setEditingResponseRoundId(null);
@@ -5587,6 +5592,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             editedResponseContent,
             normalizedParts,
             {
+                existingBatch: batchMessages,
                 statusPanel,
                 statusRegionMode: originalStatusRegionMode,
                 innerMonologue,
@@ -8015,8 +8021,9 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         </div>
                         <textarea
                             autoFocus
-                            value={editingOfflineContent}
-                            onChange={(e) => setEditingOfflineContent(e.target.value)}
+                            ref={offlineEditRef}
+                            defaultValue={editingOfflineContent}
+                            onChange={e=>{const save=e.currentTarget.parentElement?.querySelector<HTMLButtonElement>("[data-edit-save]"); if(save) save.disabled=!e.currentTarget.value.trim();}}
                             className="w-full min-h-[220px] max-h-[52vh] resize-none rounded-2xl border border-[var(--c-border)] bg-[var(--c-input)] px-4 py-3 ts-14 text-[var(--c-text)] outline-none"
                         />
                         <div className="flex justify-end gap-2">
@@ -8027,7 +8034,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             >取消</button>
                             <button
                                 onClick={handleOfflineEditSave}
-                                disabled={!editingOfflineContent.trim()}
+                                data-edit-save
                                 className="ui-btn ui-btn-primary"
                                 type="button"
                             >保存</button>
@@ -8055,8 +8062,9 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         </div>
                         <textarea
                             autoFocus
-                            value={editingContent}
-                            onChange={(e) => setEditingContent(e.target.value)}
+                            ref={editingContentRef}
+                            defaultValue={editingContent}
+                            onChange={e=>{const save=e.currentTarget.parentElement?.querySelector<HTMLButtonElement>("[data-edit-save]"); if(save) save.disabled=!e.currentTarget.value.trim();}}
                             className="w-full min-h-[180px] max-h-[52vh] resize-none rounded-2xl border border-[var(--c-border)] bg-[var(--c-input)] px-4 py-3 ts-14 text-[var(--c-text)] outline-none"
                         />
                         <div className="flex justify-end gap-2">
@@ -8067,7 +8075,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             >取消</button>
                             <button
                                 onClick={handleEditMessageSave}
-                                disabled={!editingContent.trim()}
+                                data-edit-save
                                 className="ui-btn ui-btn-primary"
                                 type="button"
                             >保存</button>
@@ -8095,8 +8103,9 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         </div>
                         <textarea
                             autoFocus
-                            value={editingResponseContent}
-                            onChange={(e) => setEditingResponseContent(e.target.value)}
+                            ref={editingResponseContentRef}
+                            defaultValue={editingResponseContent}
+                            onChange={e=>{const save=e.currentTarget.parentElement?.querySelector<HTMLButtonElement>("[data-edit-save]"); if(save) save.disabled=!e.currentTarget.value.trim();}}
                             className="w-full min-h-[220px] max-h-[52vh] resize-none rounded-2xl border border-[var(--c-border)] bg-[var(--c-input)] px-4 py-3 ts-14 text-[var(--c-text)] outline-none"
                         />
                         <div className="flex justify-end gap-2">
@@ -8107,7 +8116,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             >取消</button>
                             <button
                                 onClick={handleEditResponseSave}
-                                disabled={!editingResponseContent.trim()}
+                                data-edit-save
                                 className="ui-btn ui-btn-primary"
                                 type="button"
                             >保存</button>
