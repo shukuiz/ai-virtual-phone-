@@ -1,4 +1,4 @@
-import { orderContext, promptClock } from "./prompt-cache";
+import { cacheOptions, orderContext, promptClock } from "./prompt-cache";
 // lib/llm-prompt-assembler.ts
 
 import { Character } from "./character-types";
@@ -145,6 +145,7 @@ export interface AssemblerInput {
 }
 
 type PromptBlock = {
+    clockAt?: string;
     text: string;
     role: LLMMessageRole;
     depth: number;
@@ -679,6 +680,7 @@ function pushChronologicalShortTermBlocks(params: {
             depth,
             order: 999,
             marker: `History [${item.historyIndex}]`,
+            clockAt: msg.role === "user" ? msg.createdAt : undefined,
             fromHistory: true,
             standalone: isSystemInstructionMessage(msg),
             imageUrl,
@@ -714,6 +716,39 @@ function pushChronologicalShortTermBlocks(params: {
         order: Number.MAX_SAFE_INTEGER,
         marker: "shortTermMemory-close",
     });
+}
+
+// Derive dividers from persisted messages, never from their moving history index.
+function addClockDividers(blocks: PromptBlock[], describe: (at: Date) => string, now = new Date()) {
+    const prefs = cacheOptions();
+    const bucket = (at: Date) => {
+        const d = new Date(at.getTime());
+        d.setMinutes(Math.floor(d.getMinutes() / prefs.minutes) * prefs.minutes, 0, 0);
+        return d;
+    };
+    let previous: number | undefined;
+    const divider = (at: Date, depth: number): PromptBlock => ({
+        role: "system", depth, order: 998, marker: "timeContext",
+        text: "〔时段 · " + describe(at).replace(/当前系统时间/g, "系统时间")
+            .split("\n").filter(line => !line.startsWith("判断角色作息")).join(" · ") + "〕",
+    });
+    const output: PromptBlock[] = [];
+    for (const block of blocks) {
+        if (block.clockAt && block.role === "user") {
+            const at = bucket(new Date(block.clockAt));
+            if (Number.isFinite(at.getTime()) && at.getTime() !== previous) {
+                output.push(divider(at, block.depth));
+                previous = at.getTime();
+            }
+        }
+        output.push(block);
+    }
+    // Proactive turns can have no new user message.
+    const current = bucket(now);
+    if (previous !== current.getTime() && !blocks.some(b => b.toolCalls?.length || b.toolCallId)) {
+        output.push(divider(current, 0));
+    }
+    return output;
 }
 
 function resolveBeforeHistoryDepth(historyLength: number, chronologicalItemLength?: number): number {
@@ -756,6 +791,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         ? multiIdentities.map(identity => identity.name).join("、")
         : (userIdentity?.name || userName);
     const blocks: PromptBlock[] = [];
+    let useClockDividers = false;
     const beforeHistoryDepth = resolveBeforeHistoryDepth(history.length, input.unifiedRecentItems?.length);
     const timeAware = resolveTimeAware(input.timeAware);
     const promptTimeContext = input.timeContext ?? buildCharacterTimeContext(character.timeZone);
@@ -941,10 +977,17 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
 
             // Expand macros in prompt content
             let source = p.content;
-            if (["chat_output_format", "group_chat_format"].includes(p.identifier) && source.includes("{{timeContext}}")) {
-                // Keep stable format instructions intact; contextual time sits before history.
-                source = source.replace(/^[ \t]*(?:【时间】)?\{\{timeContext\}\}[ \t]*$/gm, "").replaceAll("{{timeContext}}", "见时间背景");
-                if (engine.timeContext) blocks.push({
+            if (source.includes("{{timeContext}}") && ((cacheOptions().enabled && cacheOptions().late) || ["chat_output_format", "group_chat_format"].includes(p.identifier))) {
+                const prefs = cacheOptions();
+                if (prefs.enabled && prefs.late && !useClockDividers) {
+                    useClockDividers = true;
+                    blocks.push({
+                        text: "时段分隔线只表示对应消息所在的时间段。自然理解时间即可，除非话题相关，不主动报时、催作息或反复提及时间。",
+                        role: "system", depth: beforeHistoryDepth, order: 998, marker: "clockGuide",
+                    });
+                }
+                source = source.replace(/^[ \t]*(?:【时间】)?\{\{timeContext\}\}[ \t]*$/gm, "").replaceAll("{{timeContext}}", "见对话时段");
+                if (!useClockDividers && engine.timeContext) blocks.push({
                     text: "时间背景（仅在话题相关时参考）："+ engine.timeContext,
                     role: "system", depth: beforeHistoryDepth, order: 998, marker: "timeContext",
                 });
@@ -1170,6 +1213,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                 depth: distFromBottom,
                 order: 999,
                 marker: `History [${distFromBottom}]`,
+                clockAt: msg.role === "user" ? msg.createdAt : undefined,
                 fromHistory: true,
                 standalone: isSystemInstructionMessage(msg),
                 imageUrl,
@@ -1209,8 +1253,11 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     // --- Aggregate into final LLM messages ---
     // 走预设时只合并相邻的历史消息：预设条目本来就靠 role 交替表达结构，不能合。
     orderContext(blocks, beforeHistoryDepth);
+    const orderedBlocks = useClockDividers
+        ? addClockDividers(blocks, at => buildCharacterTimeContext(character.timeZone, at).timeContext)
+        : blocks;
     const finalPayload: LLMMessage[] = [];
-    blocks.forEach(b => {
+    orderedBlocks.forEach(b => {
         const inputCtx: RegexContext = b.fromHistory
             ? { depth: b.depth, activeTags, history: true }
             : { activeTags };
@@ -1912,6 +1959,7 @@ function pushGroupChronologicalShortTermBlocks(params: {
             depth,
             order: 999,
             marker: `History [${item.historyIndex}]`,
+            clockAt: msg.role === "user" ? msg.createdAt : undefined,
             fromHistory: true,
             standalone: isSystemInstructionMessage(msg),
             imageUrl,
@@ -1945,6 +1993,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         ? input.userIdentities.map(identity => identity.name).join("、")
         : resolvedUserName;
     const blocks: PromptBlock[] = [];
+    let useClockDividers = false;
     const timeAware = resolveTimeAware(input.timeAware);
     const groupTimeContext = input.timeContext
         ?? buildGroupTimeContext(members.map(member => ({
@@ -2233,10 +2282,17 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             }
 
             let source = p.content;
-            if (["chat_output_format", "group_chat_format"].includes(p.identifier) && source.includes("{{timeContext}}")) {
-                // Keep stable format instructions intact; contextual time sits before history.
-                source = source.replace(/^[ \t]*(?:【时间】)?\{\{timeContext\}\}[ \t]*$/gm, "").replaceAll("{{timeContext}}", "见时间背景");
-                if (groupEngine.timeContext) blocks.push({
+            if (source.includes("{{timeContext}}") && ((cacheOptions().enabled && cacheOptions().late) || ["chat_output_format", "group_chat_format"].includes(p.identifier))) {
+                const prefs = cacheOptions();
+                if (prefs.enabled && prefs.late && !useClockDividers) {
+                    useClockDividers = true;
+                    blocks.push({
+                        text: "时段分隔线只表示对应消息所在的时间段。自然理解时间即可，除非话题相关，不主动报时、催作息或反复提及时间。",
+                        role: "system", depth: beforeHistoryDepth, order: 998, marker: "clockGuide",
+                    });
+                }
+                source = source.replace(/^[ \t]*(?:【时间】)?\{\{timeContext\}\}[ \t]*$/gm, "").replaceAll("{{timeContext}}", "见对话时段");
+                if (!useClockDividers && groupEngine.timeContext) blocks.push({
                     text: "时间背景（仅在话题相关时参考）："+ groupEngine.timeContext,
                     role: "system", depth: beforeHistoryDepth, order: 998, marker: "timeContext",
                 });
@@ -2413,6 +2469,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
                 depth: distFromBottom,
                 order: 999,
                 marker: `History [${distFromBottom}]`,
+                clockAt: msg.role === "user" ? msg.createdAt : undefined,
                 fromHistory: true,
                 standalone: isSystemInstructionMessage(msg),
                 imageUrl,
@@ -2428,8 +2485,11 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
 
     // Aggregate into final LLM messages
     orderContext(blocks, beforeHistoryDepth);
+    const orderedBlocks = useClockDividers
+        ? addClockDividers(blocks, at => buildGroupTimeContext(members.map(({ character }) => ({ name: character.name, timeZone: character.timeZone })), at).timeContext)
+        : blocks;
     const finalPayload: LLMMessage[] = [];
-    blocks.forEach(b => {
+    orderedBlocks.forEach(b => {
         const inputCtx: RegexContext = b.fromHistory
             ? { depth: b.depth, activeTags, history: true }
             : { activeTags };
