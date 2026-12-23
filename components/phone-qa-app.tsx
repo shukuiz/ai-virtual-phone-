@@ -1,5 +1,6 @@
 "use client";
 
+import { defaultLimits, memoryLimits, setMemoryLimits } from "@/lib/qa-character-memory";
 import { Avatar, PartnerSettings, PartnerPanel, usePartner } from "./qa-partner";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
@@ -559,6 +560,8 @@ function QaSessionDrawer({
 
 function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?: (msg: string) => void }) {
 
+  const [core, setCore] = useState(() => String(memoryLimits().core));
+  const [longTerm, setLongTerm] = useState(() => String(memoryLimits().long_term));
   const [budget, setBudget] = useState(() => String(getQaContextBudgetChars()));
   const [pageChars, setPageChars] = useState(() => String(getQaPageChars()));
   const [maxRounds, setMaxRounds] = useState(() => String(getQaMaxRounds()));
@@ -592,6 +595,10 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
       return;
     }
 
+    if (![core,longTerm].every(v => /^\d+$/.test(v) && Number.isSafeInteger(Number(v)))) {
+      onNotice?.("记忆预算请填非负整数"); return;
+    }
+    setMemoryLimits({core:Number(core),long_term:Number(longTerm)});
     setQaContextBudgetChars(parsed);
     setQaPageChars(parsedPage);
     setQaMaxRounds(parsedRounds);
@@ -602,6 +609,9 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
   };
 
   const reset = () => {
+    setMemoryLimits(defaultLimits);
+    setCore(String(defaultLimits.core));
+    setLongTerm(String(defaultLimits.long_term));
     setQaContextBudgetChars(null);
     setQaPageChars(null);
     setQaMaxRounds(null);
@@ -618,6 +628,13 @@ function QaSettingsSheet({ onClose, onNotice }: { onClose: () => void; onNotice?
       <div className="qa-devnotice" role="dialog" aria-label="工坊配置" onClick={(e) => e.stopPropagation()}>
         <div className="qa-devnotice-title">工坊设置</div>
         <PartnerSettings/>
+        <label className="qa-settings-field"><span>核心记忆（Token）</span>
+          <input type="number" min="0" inputMode="numeric" value={core} onChange={e=>setCore(e.target.value)}/>
+        </label>
+        <label className="qa-settings-field"><span>长期记忆（Token）</span>
+          <input type="number" min="0" inputMode="numeric" value={longTerm} onChange={e=>setLongTerm(e.target.value)}/>
+        </label>
+        <div className="qa-settings-hint">工坊通用，按估算值整条加载。填 0 停用该类召回。点保存参数生效。</div>
         <details className="qp-advanced"><summary>高级设置</summary>
 
         <label className="qa-settings-field">

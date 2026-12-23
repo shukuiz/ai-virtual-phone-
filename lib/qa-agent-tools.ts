@@ -63,6 +63,7 @@ export type QaProposedCommit = {
 };
 
 export type QaToolContext = {
+    recall?: (query:string) => Promise<string>;
     signal?: AbortSignal;
     /** 确认模式下，写工具通过它把提案交给 UI，返回 true 表示已暂存等待确认。 */
     onStageCommit?: (proposal: QaProposedCommit) => void;
@@ -1383,9 +1384,22 @@ const UNIFIED_GITHUB_READ_TOOLS: QaTool[] = [githubSearchTool, repoQueryTool];
 const UNIFIED_GITHUB_WRITE_TOOLS: QaTool[] = [branchOpsTool, githubPullCreateTool, githubPullMergeTool, githubIssueUpdateTool, githubSyncUpstreamTool];
 
 /** 当前可用工具集：统一 CRUD + 辅助 + （已连接仓库）查询 + （有 PAT）写入 + （已连接角色电脑）工作机。 */
-export function getQaTools(): QaTool[] {
+const recallTool: QaTool = {
+    name:"回忆往事", nativeName:"qa_recall",
+    description:"当需要回忆共同经历时，用简短主题查阅当前伙伴的记忆。结果更新在本轮记忆区，不查询工程文档。",
+    schemaLines:['参数：{"query":"共同经历主题"}'],
+    parameters:{type:"object",properties:{query:{type:"string"}},required:["query"]},
+    async run(args,context) {
+        if (!context?.recall) throw new Error("未开启记忆读取");
+        if (typeof args.query!=="string" || !args.query.trim()) throw new Error("需要回忆主题");
+        return context.recall(args.query.trim().slice(0,120));
+    }
+};
+
+export function getQaTools(withRecall=false): QaTool[] {
     const config = loadQaGithubConfig();
     const tools = [...UNIFIED_BASE_TOOLS];
+    if (withRecall) tools.push(recallTool);
     if (config) tools.push(...UNIFIED_GITHUB_READ_TOOLS);
     if (config?.token) tools.push(...UNIFIED_GITHUB_WRITE_TOOLS);
     if (isWorkshopComputerEnabled()) tools.push(...QA_COMPUTER_TOOLS);
@@ -1395,6 +1409,7 @@ export function getQaTools(): QaTool[] {
 // 全量注册表（store 里用于工具名映射与执行查找）：统一工具 + 全部旧工具隐藏别名，
 // Set 去重（部分工具两边都在）
 export const QA_TOOLS: QaTool[] = [...new Set([
+    recallTool,
     ...UNIFIED_BASE_TOOLS,
     ...UNIFIED_GITHUB_READ_TOOLS,
     ...UNIFIED_GITHUB_WRITE_TOOLS,
@@ -1411,8 +1426,8 @@ export const QA_TOOLS: QaTool[] = [...new Set([
 export type QaNativeToolDefinition = { name: string; description: string; parameters: Record<string, unknown> };
 
 /** 当前可用工具的原生定义（供请求体 tools 字段用）。 */
-export function getQaNativeToolDefinitions(): QaNativeToolDefinition[] {
-    return getQaTools().map((tool) => ({
+export function getQaNativeToolDefinitions(withRecall=false): QaNativeToolDefinition[] {
+    return getQaTools(withRecall).map((tool) => ({
         name: tool.nativeName,
         description: tool.description,
         parameters: tool.parameters,
@@ -1424,8 +1439,8 @@ export function buildQaNativeNameMap(): Map<string, string> {
     return new Map(QA_TOOLS.map((tool) => [tool.nativeName, tool.name]));
 }
 
-export function buildQaToolsPrompt(): string {
-    const tools = getQaTools();
+export function buildQaToolsPrompt(withRecall=false): string {
+    const tools = getQaTools(withRecall);
     const lines: string[] = [];
     lines.push("===== 你的工具 =====");
     lines.push("排查用户问题先分诊，再选工具，不要凭空猜测、也不要把工具挨个跑一遍：");
