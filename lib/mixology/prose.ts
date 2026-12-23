@@ -33,8 +33,9 @@ export function applyMixFilterRules(
     if (!text || !rules?.length) return text;
     let out = text;
     for (const rule of rules) {
-        if (rule.mode !== mode || !rule.find) continue;
+        if (rule.disabled || rule.mode !== mode || !rule.find) continue;
         try {
+            if (rule.cardName) out = out.replace(/\r\n/g, "\n");
             out = out.replace(new RegExp(rule.find, mixFilterFlags(rule)), rule.replace ?? "");
         } catch {
             // 正则写错：这条作废，其余照跑
@@ -353,7 +354,7 @@ function pushTextLine(paragraphs: MixProseParagraph[], rawLine: string): void {
 function closeBlock(paragraphs: MixProseParagraph[], block: OpenBlock): void {
     const body = block.lines.join("\n").trim();
     if (!body) return;
-    if (block.kind === "html" || HTML_LANGS.has(block.lang)) paragraphs.push({ type: "html", html: body });
+    if (block.kind === "html" || HTML_LANGS.has(block.lang) || (!block.lang && /^(?:<!doctype html>|<html\b)/i.test(body))) paragraphs.push({ type: "html", html: body });
     else paragraphs.push({ type: "code", lang: block.lang, code: body });
 }
 
@@ -365,7 +366,8 @@ function closeBlock(paragraphs: MixProseParagraph[], block: OpenBlock): void {
 export function parseMixProse(text: string, options: MixProseParseOptions = {}): MixProseParagraph[] {
     const paragraphs: MixProseParagraph[] = [];
     let block: OpenBlock | null = null;
-    for (const rawLine of text.split(/\r?\n/)) {
+    const normalized = text.replace(/<StatusBlock>\s*(```[^\n]*\n[\s\S]*?\n\s*```)\s*<\/StatusBlock>/gi, "\n$1\n");
+    for (const rawLine of normalized.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (block?.kind === "code") {
             if (/^```/.test(line)) { closeBlock(paragraphs, block); block = null; }

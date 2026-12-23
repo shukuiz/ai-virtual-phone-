@@ -256,6 +256,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
     const [worldText, setWorldText] = useState(initialCard?.worldText ?? "");
     // 一框式切回分框是有损的（认不出的小节并进兜底框）：先弹一句确认
     const [modeConfirm, setModeConfirm] = useState<{ unmatched: number } | null>(null);
+    const [cardRules, setCardRules] = useState(initialCard?.cardRules ?? []);
     const [openingsText, setOpeningsText] = useState(initialCard?.openings.join(OPENING_SEPARATOR) ?? "");
     const [canvas, setCanvas] = useState(initialCard?.canvas ?? "");
     const [examples, setExamples] = useState<{ role: "user" | "char"; text: string }[]>(
@@ -527,6 +528,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
             const card: MixCharacterCard = {
                 ...meta,
                 kind: "character",
+                cardRules,
                 charName: trimmedName,
                 baseInfo: baseInfo.trim() || undefined,
                 personality: personality.trim() || undefined,
@@ -824,6 +826,28 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
                         <Field label="附加设定"><textarea className="mix-textarea" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="配角、私设名词、地点等。例：店长老周只在白班出现；「三号柜」是他们之间的暗号" /></Field>
                         </>
                     )}
+                    <Field label={`角色卡正则 · ${cardRules.length} 条`} hint="仅影响显示。补入会替换本卡规则，保存后生效，不修改剧情。">
+                        <label style={{cursor:"pointer",color:"var(--mix-accent, #8a78ef)"}}>只补入正则（PNG / JSON）
+                            <input hidden type="file" accept=".png,.json" onChange={async e => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                if (!file) return;
+                                try {
+                                    const io = await import("@/lib/mixology/transfer");
+                                    const cards = /\.png$/i.test(file.name) ? io.parseMixMaterialsFromPng(await file.arrayBuffer()) : io.parseMixMaterialsFromJson(await file.text());
+                                    const card = cards.find(c => c.kind === "character");
+                                    if (card?.kind !== "character" || !card.cardRules?.length) throw new Error("没有找到内嵌显示正则");
+                                    setCardRules(card.cardRules);
+                                    setError("");
+                                } catch (err) { setError(err instanceof Error ? err.message : "读取失败"); }
+                            }}/>
+                        </label>
+                        {cardRules.length > 0 && <details><summary>查看与启用规则</summary>
+                            {cardRules.map((r,i) => <label key={i} style={{display:"block",padding:"6px 0"}}>
+                                <input type="checkbox" checked={!r.disabled} onChange={() => setCardRules(old => old.map((v,j) => i === j ? {...v,disabled:!v.disabled} : v))}/> {r.cardName}
+                            </label>)}
+                        </details>}
+                    </Field>
                     <Field label="开场白" hint="必填，写多个玩家开局可以挑，用单独一行 --- 分隔">
                         <textarea
                             className="mix-textarea"

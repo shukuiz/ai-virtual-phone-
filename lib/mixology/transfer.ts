@@ -1,3 +1,4 @@
+import { readCardRules } from "./card-regex";
 // lib/mixology/transfer.ts
 // 独家特调 · 材料的离线搬运：导出成 JSON 文件、从 JSON 文件导入。
 // 官网大厅之外的第二条路——备份、私下发给朋友、跨设备迁移都不用联网。
@@ -355,7 +356,7 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
             const meta = () => ({ id: createMixId("mixmat"), name, createdAt: now, updatedAt: now });
             if (/^chara_card/i.test(str(raw.spec)) || "first_mes" in data) {
                 const openings = [str(data.first_mes), ...(Array.isArray(data.alternate_greetings) ? data.alternate_greetings.map(str) : [])].filter(Boolean);
-                materials.push(normalizeMixCardProfile({ ...meta(), kind: "character", charName: name, openings: openings.length ? openings : ["你好。"], profileMode: "freeform",
+                materials.push(normalizeMixCardProfile({ ...meta(), kind: "character", cardRules: readCardRules(data.extensions ?? raw.extensions), charName: name, openings: openings.length ? openings : ["你好。"], profileMode: "freeform",
                     profileText: [str(data.description), str(data.personality), str(data.mes_example), str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
                     worldText: str(data.scenario), extra: [str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
                 }));
