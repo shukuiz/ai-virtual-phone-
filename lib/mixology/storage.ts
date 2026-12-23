@@ -14,7 +14,7 @@ import type {
     MixSession,
     MixSlotEntry,
 } from "./types";
-import { MIX_CONNECTOR_NAME_RE, MIX_SLOT_ORDER, mixSlotEntries, normalizeMixSlots } from "./types";
+import { MIX_CONNECTOR_NAME_RE, MIX_SLOT_ORDER, mixEntryFor, mixSlotEntries, normalizeMixSlots } from "./types";
 import {
     MIX_BUILTIN_BASE_ID,
     MIX_BUILTIN_CHECKLIST_ID,
@@ -64,7 +64,7 @@ export function isMixBuiltinId(id: string): boolean {
 /** 出厂件工厂直读：不落库，每次现造，天然随版本更新 */
 export function listMixBuiltins(kind?: MixMaterialKind): MixMaterial[] {
     const factory: MixMaterial[] = [createBuiltinPreface(), createBuiltinBase(), createBuiltinGlass(), createBuiltinChecklist(), createBuiltinReader()];
-    return kind ? factory.filter((m) => m.kind === kind) : factory;
+    return kind ? factory.filter((m) => m.kind === kind && !m.book) : factory;
 }
 
 export function getMixBuiltin(id: string): MixMaterial | null {
@@ -172,6 +172,14 @@ export function loadMixCabinet(): MixMaterial[] {
     if (!next.some(hasMixWorldbookLink)) return next;
     const books = loadWorldBooks();
     return next.map((m) => withLiveWorldbook(m, books));
+}
+
+export function updateBookRows(ids: string[], change: (row: MixMaterial) => MixMaterial) {
+    const selected = new Set(ids);
+    const now = Date.now();
+    writeJson(CABINET_KEY, loadMixCabinet().map(row =>
+        row.kind === "flavor" && !row.imported && selected.has(row.id)
+            ? { ...change(row), updatedAt: now } : row));
 }
 
 export function listMixMaterials(kind: MixMaterialKind): MixMaterial[] {
@@ -410,12 +418,28 @@ export function resolveMixRecipeMaterials(
         const resolved: { entry: MixSlotEntry; material: MixMaterial }[] = [];
         for (const entry of slotEntries) {
             const found = getMixBuiltin(entry.materialId) ?? cabinet.find((m) => m.id === entry.materialId) ?? null;
-            if (found && found.kind === kind) resolved.push({ entry, material: found });
+            if (found && found.kind === kind) {
+                if (kind === "flavor" && found.book && !found.book.enabled) continue;
+                resolved.push({ entry, material: found });
+            }
             else if (!missing.includes(kind)) missing.push(kind);
         }
         if (resolved.length) {
             entries[kind] = resolved;
             materials[kind] = resolved.map((r) => r.material);
+        }
+    }
+    const card = materials.character?.[0];
+    if (card?.kind === "character") {
+        const seen = new Set(entries.flavor?.map(row => row.material.id));
+        const extras = new Set(card.bookExtras);
+        const excluded = new Set(card.bookExcluded);
+        for (const row of cabinet) {
+            if (row.kind !== "flavor" || !row.book?.enabled || seen.has(row.id) || excluded.has(row.id)) continue;
+            if (row.book.owner !== card.id && !extras.has(row.id)) continue;
+            (entries.flavor ??= []).push({ entry: mixEntryFor(row), material: row });
+            (materials.flavor ??= []).push(row);
+            seen.add(row.id);
         }
     }
     return { materials, entries, missing };

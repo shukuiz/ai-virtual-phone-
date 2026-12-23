@@ -147,6 +147,8 @@ export function formatMixTags(tags: string[] | undefined): string {
 
 /** 所有材料共有的元信息 */
 export type MixMaterialMeta = {
+    /** Local ownership uses stable card IDs, never display names. */
+    book?: { owner: string | null; enabled: boolean };
     id: string;
     kind: MixMaterialKind;
     name: string;
@@ -184,6 +186,8 @@ export type MixMaterialMeta = {
 export type MixCharacterCard = MixMaterialMeta & {
     kind: "character";
     cardRules?: MixFilterRule[];
+    bookExtras?: string[];
+    bookExcluded?: string[];
     /** 角色名（对局中的 {{char}}） */
     charName: string;
     /** 基础信息：年龄/身高/职业等，自由文本或键值行 */
