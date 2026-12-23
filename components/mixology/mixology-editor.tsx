@@ -1,4 +1,5 @@
 "use client";
+import { loadMixCabinet } from "@/lib/mixology/storage";
 
 // 独家特调 · 材料编辑器：八类材料的自建/编辑表单（底部弹层里渲染）。
 // Phase ③ 先给够用的表单闭环，创作工坊阶段再上专业编辑体验。
@@ -256,6 +257,9 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
     const [worldText, setWorldText] = useState(initialCard?.worldText ?? "");
     // 一框式切回分框是有损的（认不出的小节并进兜底框）：先弹一句确认
     const [modeConfirm, setModeConfirm] = useState<{ unmatched: number } | null>(null);
+    const [library] = useState(() => isCharacter ? loadMixCabinet() : []);
+    const [bookExtras, linkBooks] = useState<string[]>(initialCard?.bookExtras ?? []);
+    const [bookExcluded, excludeBooks] = useState<string[]>(initialCard?.bookExcluded ?? []);
     const [cardRules, setCardRules] = useState(initialCard?.cardRules ?? []);
     const [openingsText, setOpeningsText] = useState(initialCard?.openings.join(OPENING_SEPARATOR) ?? "");
     const [canvas, setCanvas] = useState(initialCard?.canvas ?? "");
@@ -513,6 +517,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
             cover: isCharacter || kind === "persona" ? cover || undefined : undefined,
             // 默认生效条件只从文件里来，编辑器里没有这一栏：改别的字段时原样带着，别洗掉
             defaultWhen: initial?.defaultWhen,
+            book: initial?.book,
             createdAt: initial?.createdAt ?? Date.now(),
             updatedAt: Date.now(),
         };
@@ -528,7 +533,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
             const card: MixCharacterCard = {
                 ...meta,
                 kind: "character",
-                cardRules,
+                cardRules, bookExtras, bookExcluded,
                 charName: trimmedName,
                 baseInfo: baseInfo.trim() || undefined,
                 personality: personality.trim() || undefined,
@@ -826,6 +831,27 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
                         <Field label="附加设定"><textarea className="mix-textarea" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="配角、私设名词、地点等。例：店长老周只在白班出现；「三号柜」是他们之间的暗号" /></Field>
                         </>
                     )}
+                    <Field label="世界书" hint="本卡条目默认挂载，也可选通用或其他角色的条目。停用项请在酒柜开启。">
+                        <details><summary>管理挂载</summary>
+                        {[initialCard?.id ?? "__new", null, ...library.filter(m=>m.kind==="character" && m.id!==initialCard?.id).map(m=>m.id)].map(owner=>{
+                            const list=library.filter(m=>m.kind==="flavor" && m.book?.owner===owner);
+                            if(!list.length) return null;
+                            const own=owner===initialCard?.id;
+                            return <details key={owner??"shared"} style={{margin:"12px 0"}}>
+                                <summary>{own?"本角色":owner===null?"通用世界书":library.find(m=>m.id===owner)?.name} · {list.length}</summary>
+                                {list.map(row=><label key={row.id} style={{display:"block",padding:"9px 4px"}}>
+                                    <input type="checkbox" checked={own?!bookExcluded.includes(row.id):bookExtras.includes(row.id)}
+                                        onChange={e=>{
+                                            const add=own?!e.target.checked:e.target.checked;
+                                            const update=own?excludeBooks:linkBooks;
+                                            update(ids=>add?[...ids,row.id]:ids.filter(id=>id!==row.id));
+                                        }}/> {row.name}{row.book?.enabled?"":"（已停用）"}
+                                </label>)}
+                            </details>;
+                        })}
+                        {!library.some(m=>m.book) && <small>酒柜 → 世界书中可新增条目，或从旧风味中整理。</small>}
+                        </details>
+                    </Field>
                     <Field label={`角色卡正则 · ${cardRules.length} 条`} hint="仅影响显示。补入会替换本卡规则，保存后生效，不修改剧情。">
                         <label style={{cursor:"pointer",color:"var(--mix-accent, #8a78ef)"}}>只补入正则（PNG / JSON）
                             <input hidden type="file" accept=".png,.json" onChange={async e => {

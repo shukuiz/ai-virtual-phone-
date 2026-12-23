@@ -1,4 +1,5 @@
 "use client";
+import { BookShelf } from "./book-shelf";
 
 // 独家特调 · App 主壳：酒材/配方（官网在线共享页）/ 吧台（单槽轮盘调配）/
 // 酒柜（十类材料 TAG + 瀑布与列表）/ 对局（酒局记录）。
@@ -116,6 +117,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     const [cabinet, setCabinet] = useState<MixMaterial[]>(() => loadMixCabinet());
     const [recipes, setRecipes] = useState<MixRecipe[]>(() => loadMixRecipes());
     const [sessions, setSessions] = useState<MixSession[]>(() => loadMixSessions());
+    const [booksOpen, setBooksOpen] = useState(false);
     const [cabinetKind, setCabinetKind] = useState<MixMaterialKind>("character");
     // 酒材/配方页手动刷新：令牌触发子组件重拉，loading 驱动头部图标旋转
     const [hallReload, setHallReload] = useState(0);
@@ -238,12 +240,13 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
         if (!material) { showToast("没找到这件材料。"); return; }
         refresh();
         setTab("cabinet");
+        setBooksOpen(!!material.book);
         setCabinetKind(material.kind);
         setEditor({ kind: material.kind, initial: material });
     }, [refresh, showToast]);
 
     const cabinetFiltered = useMemo(
-        () => cabinet.filter((m) => m.kind === cabinetKind),
+        () => cabinet.filter((m) => m.kind === cabinetKind && !m.book),
         [cabinet, cabinetKind],
     );
 
@@ -723,15 +726,16 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             {tab === "menu" || tab === "cabinet" ? (
                 <div className="mix-topbar">
                     <div className="mix-chip-row">
+                        {tab === "cabinet" && <button className="mix-chip" data-two-line="true" data-active={booksOpen?"true":undefined} onClick={()=>setBooksOpen(true)}><span>世界书</span><small>按角色</small></button>}
                         {MIX_SLOT_ORDER.map((kind) => {
-                            const active = (tab === "menu" ? hallKind : cabinetKind) === kind;
+                            const active = tab === "menu" ? hallKind === kind : !booksOpen && cabinetKind === kind;
                             return (
                                 <button
                                     type="button"
                                     className="mix-chip"
                                     data-two-line="true"
                                     data-active={active ? "true" : undefined}
-                                    onClick={() => (tab === "menu" ? setHallKind(kind) : setCabinetKind(kind))}
+                                    onClick={() => (tab === "menu" ? setHallKind(kind) : (setBooksOpen(false), setCabinetKind(kind)))}
                                     key={kind}
                                 >
                                     <span>{MIX_KIND_LABELS[kind]}</span>
@@ -901,7 +905,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
 
                 {tab === "cabinet" ? (
                     <>
-                        {cabinetFiltered.length === 0 ? (
+                        {booksOpen ? <BookShelf items={cabinet} refresh={refresh} edit={initial=>setEditor({kind:initial.kind,initial})}/> : cabinetFiltered.length === 0 ? (
                             <div className="mix-empty">
                                 <Archive size={32} strokeWidth={1.4} />
                                 这一格还空着——
@@ -999,7 +1003,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             </div>
 
             {/* 悬浮创建按钮：必须在滚动容器之外，否则列表滚动后按钮会跟着内容坐标漂移 */}
-            {tab === "cabinet" ? (
+            {tab === "cabinet" && !booksOpen ? (
                 <button
                     type="button"
                     className="mix-fab"

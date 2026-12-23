@@ -361,7 +361,7 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
                     worldText: str(data.scenario), extra: [str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
                 }));
                 const book = data.character_book as Record<string, unknown> | undefined;
-                if (book) addWorldbook(book);
+                if (book) addWorldbook(book, materials[materials.length - 1].id);
             } else if (Array.isArray(raw.prompts)) {
                 const order = Array.isArray(raw.prompt_order) ? raw.prompt_order : [];
                 const nested = order.find((entry: any) => Array.isArray(entry?.order)) as { order: Array<{identifier: string; enabled: boolean}> } | undefined;
@@ -385,10 +385,10 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
                 const find = match?.[1] ?? raw.findRegex;
                 if (!raw.disabled) materials.push({ ...meta(), name: str(raw.scriptName) || name, kind: "filter", rules: [{ find, replace: str(raw.replaceString), mode: raw.markdownOnly ? "display" : "context", flags: match?.[2].replace(/g/g, "") }] });
             }
-            function addWorldbook(book: Record<string, unknown>) {
+            function addWorldbook(book: Record<string, unknown>, owner: string | null = null) {
                 const entries = book.entries;
                 if (!entries || typeof entries !== "object") return;
-                const valid = Object.values(entries).filter(e => e && typeof e === "object" && !e.disable && !e.disabled && e.enabled !== false && str(e.content));
+                const valid = Object.values(entries).filter(e => e && typeof e === "object" && str(e.content));
                 // Preserve basic trigger semantics through the existing material condition system.
                 for (const [index, entry] of valid.entries()) {
                     const key = entry.key ?? entry.keys;
@@ -397,7 +397,7 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
                     const condition = entry.constant
                         ? (entry.useProbability && Number.isFinite(Number(entry.probability)) && Number(entry.probability) < 100 ? { type: "chance" as const, percent: Number(entry.probability) } : undefined)
                         : { type: "keyword" as const, words, within: Math.max(1, Math.min(10, Number(book.scanDepth) || 2)) };
-                    materials.push({ ...meta(), name: title, kind: "flavor", content: str(entry.content), defaultWhen: condition });
+                    materials.push({ ...meta(), name: title, kind: "flavor", book: { owner, enabled: !entry.disable && !entry.disabled && entry.enabled !== false }, content: str(entry.content), defaultWhen: condition });
                 }
             }
         }
