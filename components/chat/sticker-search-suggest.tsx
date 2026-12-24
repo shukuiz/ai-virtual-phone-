@@ -4,15 +4,16 @@
 // 点击直接发送（复用 onSendSticker 的 sticker 消息通道），发送后由父组件清空输入。
 // 数据源 = 内置表情包（sticker-data，emoji 兜底）+ 当前会话角色绑定的自定义贴纸包（IndexedDB 解析出 url）。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { STICKER_PACKS } from "@/lib/sticker-data";
-import { loadStickerPacksForCharacters, resolvePackStickerMap } from "@/lib/custom-sticker-storage";
+import { loadStickerPacksForCharacters, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
 
 export type StickerSearchItem = {
   key: string;
   name: string;
   /** 自定义贴纸解析出的图片地址（dataUrl / externalUrl） */
   url?: string;
+  assetId?: string;
   /** 内置表情的 emoji 兜底显示 */
   emoji?: string;
 };
@@ -39,40 +40,13 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  // ── 加载自定义贴纸（按会话角色绑定的包），解析出 name → url ──
-  const [customItems, setCustomItems] = useState<StickerSearchItem[]>([]);
-  const loadSeqRef = useRef(0);
-  useEffect(() => {
-    // 懒加载：没输入就不去 IndexedDB 解析贴纸包。
-    // 原来挂载即加载，点开输入框的瞬间就要把全部自定义贴纸读一遍并解析成 url，
-    // 是「点输入框就卡」的直接来源。
-    if (!debouncedQuery) return;
-    const seq = ++loadSeqRef.current;
-    let cancelled = false;
-    (async () => {
-      const packs = loadStickerPacksForCharacters(characterIds).filter((pack) => pack.stickers.length > 0);
-      const urlByName: Record<string, string> = {};
-      for (const pack of packs) {
-        const map = await resolvePackStickerMap(pack);
-        for (const [name, url] of Object.entries(map)) {
-          if (url) urlByName[name] = url;
-        }
-      }
-      if (cancelled) return;
-      const items: StickerSearchItem[] = [];
-      for (const pack of packs) {
-        for (const sticker of pack.stickers) {
-          items.push({ key: `custom:${pack.id}:${sticker.id}`, name: sticker.name, url: urlByName[sticker.name] });
-        }
-      }
-      setCustomItems(items);
-    })();
-    return () => {
-      cancelled = true;
-      // 只清理最后一次加载，避免竞态时旧结果覆盖新结果
-      if (loadSeqRef.current === seq) setCustomItems([]);
-    };
-  }, [characterIds, debouncedQuery]);
+  // Index names once per binding. Only hydrate the few visible matches.
+  const ready = !!debouncedQuery;
+  const customItems = useMemo<StickerSearchItem[]>(() => !ready ? [] :
+    loadStickerPacksForCharacters(characterIds).flatMap(pack => pack.stickers.map(sticker => ({
+      key: `custom:${pack.id}:${sticker.id}`, name: sticker.name,
+      url: sticker.externalUrl || undefined, assetId: sticker.assetId,
+    }))), [characterIds, ready]);
 
   // ── 内置表情包（emoji 兜底） ──
   const builtinItems = useMemo<StickerSearchItem[]>(
@@ -108,6 +82,20 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
     }
     return out;
   }, [debouncedQuery, builtinItems, customItems]);
+  const [loaded, setLoaded] = useState<Map<StickerSearchItem,string|null>>(() => new Map());
+  useEffect(() => {
+    let cancelled = false;
+    const pending = results.filter(item => item.assetId && !item.url);
+    if (!pending.length) return;
+    void Promise.all(pending.map(async item => {
+      const url = await resolveCustomStickerUrl(item.assetId!).catch(() => null);
+      return [item, url] as const;
+    })).then(pairs => { if (!cancelled) setLoaded(new Map(pairs)); });
+    return () => { cancelled = true; };
+  }, [results]);
+  const hydrated = results.map(item => item.url || !item.assetId ? item :
+    {...item, url: loaded.get(item) || undefined, pending: !loaded.has(item)});
+
 
   if (!debouncedQuery || results.length === 0) return null;
 
@@ -129,9 +117,10 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
           maxWidth: "100%",
         }}
       >
-        {results.map((item) => (
+        {hydrated.map((item) => (
           <button
             key={item.key}
+            disabled={"pending" in item && !!item.pending}
             type="button"
             onClick={() => {
               onSend(item.name, item.url);
