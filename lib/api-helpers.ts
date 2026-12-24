@@ -4,7 +4,7 @@
 
 import type { ApiConfig } from "./settings-types";
 import { pushApiLog } from "./api-log-store";
-import { fetchWithTemperatureFallback } from "./llm-temperature-fallback";
+import { fetchWithSamplingFallback } from "./llm-temperature-fallback";
 
 const SIMPLE_ANTHROPIC_AUTO_MAX_TOKENS = 8192;
 
@@ -201,8 +201,9 @@ export async function simpleLLMCall(
         const bodyTokenEstimate = Math.ceil(bodySize / 3);
         console.log("[simpleLLMCall] Request:", { url: fetchUrl.slice(0, 80), bodySize, bodyTokenEstimate, model: config.defaultModel });
 
-        const res = await fetchWithTemperatureFallback(body, retryBody =>
-            fetch(fetchUrl, { method: "POST", headers, body: retryBody, signal: options?.signal }), options?.signal);
+        const res = await fetchWithSamplingFallback(body, retryBody =>
+            fetch(fetchUrl, { method: "POST", headers, body: retryBody, signal: options?.signal }), options?.signal,
+            { configId: config.id, url: request.url, providerKind: request.providerKind });
 
         if (!res.ok) {
             const errText = await res.text().catch(() => "");

@@ -4,7 +4,7 @@
 //  - serverProxy 标记（OpenCode 网关）：改发本站 /api/llm-proxy，由服务端转发，
 //    绕过 opencode.ai 未开放浏览器 CORS 的问题。
 
-import { fetchWithTemperatureFallback } from "./llm-temperature-fallback";
+import { fetchWithSamplingFallback } from "./llm-temperature-fallback";
 import type { LlmRequestPayload } from "./llm-provider-adapter";
 
 export type FetchLlmPayloadOptions = {
@@ -15,7 +15,7 @@ export function fetchLlmPayload(
     payload: LlmRequestPayload,
     options: FetchLlmPayloadOptions = {},
 ): Promise<Response> {
-    return fetchWithTemperatureFallback(JSON.stringify(payload.body), (bodyText) => {
+    return fetchWithSamplingFallback(JSON.stringify(payload.body), (bodyText) => {
         if (payload.serverProxy) {
             return fetch("/api/llm-proxy", {
                 method: "POST",
@@ -34,5 +34,5 @@ export function fetchLlmPayload(
             body: bodyText,
             signal: options.signal,
         });
-    }, options.signal);
+    }, options.signal, { configId: payload.samplingConfigId, url: payload.url, providerKind: payload.providerKind });
 }
