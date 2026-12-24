@@ -37,8 +37,7 @@ export function EmojiPanel({ onSelect, onEffectSend, highlighted }: EmojiPanelPr
     const categories = useMemo(() => [{ name: "常用", emojis: COMMON_EMOJIS }, ...getEmojiCategories()], []);
     const [emojiCategory, setEmojiCategory] = useState(0);
     const kaomojiCategoryIndex = categories.length + 1;
-    const [kaomojiGroup, setKaomojiGroup] = useState<keyof typeof KAOMOJI>("可爱");
-    const kaomoji = KAOMOJI[kaomojiGroup];
+
     // 特效栏只显示启用中的内置特效；面板挂载时读取一次即可
     const [enabledEffects] = useState(() => {
         if (!onEffectSend) return [];
@@ -69,14 +68,7 @@ export function EmojiPanel({ onSelect, onEffectSend, highlighted }: EmojiPanelPr
                 ))}
             </div>
             {emojiCategory === kaomojiCategoryIndex ? (
-                <div className="flex-1 min-h-0 flex flex-col">
-                    <div className="flex gap-1 px-2 py-1 overflow-x-auto shrink-0 hide-scrollbar">
-                        {Object.keys(KAOMOJI).map(group => <button key={group} className="emoji-category-pill" {...(group === kaomojiGroup ? { "data-active": "" } : {})} onClick={() => setKaomojiGroup(group as keyof typeof KAOMOJI)}>{group}</button>)}
-                    </div>
-                    <div className="flex-1 overflow-auto px-2 py-1 grid grid-cols-3 gap-2 content-start hide-scrollbar">
-                        {kaomoji.map(face => <button key={face} className="emoji-panel-item p-2 text-sm break-all" onClick={() => onSelect(face)}>{face}</button>)}
-                    </div>
-                </div>
+                <Faces send={onSelect}/>
             ) : emojiCategory === effectCategoryIndex && showEffectTab ? (
                 <div className="flex-1 overflow-auto px-2 py-1 grid grid-cols-4 gap-1.5 content-start hide-scrollbar">
                     {enabledEffects.map(effect => (
@@ -194,4 +186,44 @@ export function StickerPanel({ onSend, characterId, characterIds }: StickerPanel
             </div>
         </div>
     );
+}
+
+type FaceData={recent:string[],counts:Record<string,number>,groups:Record<string,string[]>};
+function Faces({send}:{send:(face:string)=>void}){
+    const key="float.faces.v1";
+    const [data,setData]=useState<FaceData>(()=>{try{return JSON.parse(localStorage.getItem(key)||"null")??{recent:[],counts:{},groups:{收藏:[]}}}catch{return {recent:[],counts:{},groups:{收藏:[]}}}});
+    const [group,choose]=useState(data.recent.length?"常用":"可爱");
+    const [picked,pick]=useState<string[]|null>(null);
+    const frequent=Object.keys(data.counts).sort((a,b)=>data.counts[b]-data.counts[a]).slice(0,36);
+    const all:Record<string,string[]>={常用:frequent,最近:data.recent,...data.groups,亲昵:Array.from(new Set([...KAOMOJI.喜欢,...KAOMOJI.害羞,...KAOMOJI.摸摸])),打气:Array.from(new Set([...KAOMOJI.加油,...KAOMOJI.应援])),...KAOMOJI};
+    function save(d:FaceData){
+        setData(d);
+        try{localStorage.setItem(key,JSON.stringify(d))}catch{alert("本机空间不足，分组未保存")}
+    }
+    function move(to:string){
+        if(!picked)return;
+        const groups={...data.groups};
+        if(groups[group] && group!=="收藏" && to!=="收藏")groups[group]=groups[group].filter(x=>!picked.includes(x));
+        if(to)groups[to]=Array.from(new Set([...(groups[to]||[]),...picked]));
+        save({...data,groups});pick(null);if(to)choose(to);
+    }
+    return <div className="flex-1 min-h-0 flex flex-col">
+        <div className="flex gap-1 px-2 py-1 overflow-x-auto shrink-0 hide-scrollbar">
+            <button className="emoji-category-pill" onClick={()=>pick(picked?null:[])}>{picked?"取消":"多选"}</button>
+            {Object.keys(all).map(g=><button key={g} className="emoji-category-pill" data-active={group===g?"":undefined} onClick={()=>{choose(g);pick(null)}}>{g}</button>)}
+        </div>
+        {picked && <div className="flex gap-2 shrink-0 overflow-x-auto whitespace-nowrap text-sm px-2">
+            <button onClick={()=>{const g=prompt("新分组名称")?.trim();if(!g)return;if(g in all||/^\d+$/.test(g))return alert("换个组名吧");move(g)}}>＋新建组</button>
+            {data.groups[group] && <button onClick={()=>move("")}>移出本组</button>}
+            {Object.keys(data.groups).filter(g=>g!==group).map(g=><button key={g} onClick={()=>move(g)}>{g==="收藏"?"加入收藏":"移入 "+g}</button>)}
+        </div>}
+        <div key={group} className="flex-1 overflow-auto px-2 py-1 grid grid-cols-3 gap-2 content-start hide-scrollbar">
+            {!all[group].length && <small className="col-span-3">发送后自动统计常用和最近，多选可加入收藏或新建分组。</small>}
+            {all[group].map(face=><button key={face} className="emoji-panel-item p-2 text-sm break-all" style={{background:picked?.includes(face)?"#8080ff40":undefined}} onClick={()=>{
+                if(picked)return pick(picked.includes(face)?picked.filter(x=>x!==face):[...picked,face]);
+                save({...data,recent:[face,...data.recent.filter(x=>x!==face)].slice(0,36),counts:{...data.counts,[face]:(data.counts[face]||0)+1}});
+                send(face);
+            }}>{face}</button>)}
+        </div>
+    </div>
 }

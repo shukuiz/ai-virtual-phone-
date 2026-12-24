@@ -107,7 +107,7 @@ async function resolveLatestSha(source: ResourceHubSource): Promise<string | nul
     return null;
 }
 
-function buildMirrorUrls(source: ResourceHubSource, path: string): string[] {
+export function buildMirrorUrls(source: ResourceHubSource, path: string): string[] {
     const { owner, repo } = source;
     const ref = effectiveRef(source);
     const clean = encodePath(path);
