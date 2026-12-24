@@ -7,20 +7,21 @@ import { kvGet, kvSet } from "@/lib/kv-db";
 
 const NOTICE_KEY = "offline_push_revamp_notice_2026_08_v1";
 
-export function OfflinePushRevampAnnouncement() {
+export function OfflinePushRevampAnnouncement({onAcknowledged}: {onAcknowledged?: () => void} = {}) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (kvGet(NOTICE_KEY) === "acknowledged") return;
+    if (kvGet(NOTICE_KEY) === "acknowledged") { onAcknowledged?.(); return; }
     const timer = window.setTimeout(() => setOpen(true), 420);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [onAcknowledged]);
 
   if (!open) return null;
 
   const acknowledge = () => {
     kvSet(NOTICE_KEY, "acknowledged");
     setOpen(false);
+    onAcknowledged?.();
   };
 
   return (
