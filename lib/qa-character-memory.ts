@@ -102,23 +102,41 @@ export async function readQaBoundMemories(binding: QaMemoryBinding, query = "", 
 }
 
 const unsafe = /`|https?:\/\/|(?:sk-|gh[pousr]_|github_pat_|Bearer\s+|密码|密钥|验证码|token|password|secret|api[_ -]?key|private key|不要记|别记|不许记)|[a-z0-9_-]{24,}|[\w.+-]+@[\w.-]+|\d{7,}|[{}]|Traceback|Error:|<\/?\w+|=>/i;
-export async function writeQaBoundMemory(binding: QaMemoryBinding, user: string, reply: string,
+export const qaResults = new Map<string,{label:string,retry?:()=>void}>();
+export async function writeQaBoundMemory(...args:Parameters<typeof saveExperience>) {
+    const id=args[0].characterId;
+    if(!id) return;
+    const state:{label:string,retry?:()=>void}={label:"正在整理共同经历…"};
+    qaResults.set(id,state);
+    window.dispatchEvent(new Event("qa-experience-change"));
+    try { state.label=await saveExperience(...args) ?? "已跳过，本轮内容为空或绑定已变化"; }
+    catch {
+        state.label="总结或保存失败，请检查记忆总结接口和本地存储";
+        state.retry=()=>{
+            const b=readQaMemoryBinding();
+            if(b.mode==="shared" && b.characterId===id && qaResults.get(id)===state) void writeQaBoundMemory(...args);
+        };
+    }
+    window.dispatchEvent(new Event("qa-experience-change"));
+}
+async function saveExperience(binding: QaMemoryBinding, user: string, reply: string,
     summarize: (input:string) => Promise<string>, turn: string, recent: string[] = []) {
     if (binding.mode !== "shared" || !binding.characterId || !user.trim() || !reply.trim()) return;
-    if (unsafe.test(user) || unsafe.test(reply) || user.length > 600 || reply.length > 1200) return;
+    if (unsafe.test(user) || unsafe.test(reply) || user.length > 600 || reply.length > 1200) return "已跳过，内容过长或含代码、链接、敏感信息等";
     const input = JSON.stringify({前文:recent.filter(t => !unsafe.test(t) && t.length <= 300).slice(-4), 用户:user, 我:reply});
     const content = (await summarize(input)).trim();
+    if(content==="NONE") return "这轮没有需要记录的新经历";
     const active = readQaMemoryBinding();
     if (active.characterId !== binding.characterId || active.mode !== "shared" ||
         content.length < 12 || content.length > 200 || unsafe.test(content) || content.includes("小坊") ||
-        content === user || content === reply || !content.includes("我")) return;
+        content === user || content === reply || !content.includes("我")) return "已跳过，总结格式或隐私检查未通过，或角色已切换";
     const entries = await loadMemoryEntries(binding.characterId);
-    if (entries.some(m => m.content === content || m.id === "qa-"+turn)) return;
+    if (entries.some(m => m.content === content || m.id === "qa-"+turn)) return "这段经历已记录";
     const now = new Date().toISOString();
     const indexed = await indexExperience({id:"qa-"+turn, characterId:binding.characterId, sourceApp:"chat", type:"long_term",
         content, importance:0.5, createdAt:now, updatedAt:now, metadata:{source:"qa", kind:"experience"}},true);
     const current = readQaMemoryBinding();
     if (current.characterId !== binding.characterId || current.mode !== "shared") return;
     await saveMemoryEntry(indexed);
-    window.dispatchEvent(new Event("qa-experience-change"));
+    return "共同经历已保存";
 }

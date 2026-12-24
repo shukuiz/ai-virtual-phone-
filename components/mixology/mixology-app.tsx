@@ -188,6 +188,9 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     const [recipeName, setRecipeName] = useState("");
     const [openingPicker, setOpeningPicker] = useState<MixRecipe | null>(null);
     const [playing, setPlaying] = useState<string | null>(null);
+    const selected=useRef(playing);
+    const [runs,setRuns]=useState<Record<string,number>>({});
+    useEffect(()=>{selected.current=playing;if(playing)setRuns(r=>r[playing]<0?{...r,[playing]:0}:r)},[playing]);
     const [toast, setToast] = useState("");
     const [bookPickerOpen, setBookPickerOpen] = useState(false);
     const [wheelIndex, setWheelIndex] = useState(0);
@@ -469,6 +472,12 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             const finish = () => {
                 materials.forEach(saveMixMaterial);
                 refresh();
+                const card=materials.find(m=>m.kind==="character");
+                if(card?.kind==="character" && card.embeddedRuleCount!=null){
+                    const rules=card.cardRules??[];
+                    showToast(card.embeddedRuleCount ? "正则导入 "+rules.length+" 条，停用 "+rules.filter(r=>r.disabled).length+" 条，跳过 "+(card.embeddedRuleCount-rules.length)+" 条":"已入柜，未检测到内嵌正则");
+                    return;
+                }
                 showToast(materials.length > 1 ? `已导入 ${materials.length} 件材料。` : `「${materials[0].name}」已入柜。`);
             };
             // 文件里带信任模式的机括：入柜前明示（它不进沙盒，能碰本机数据）
@@ -633,17 +642,21 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
         showToast(`「${material.name}」已移出酒柜。`);
     };
 
-    // ── 对局画面全屏接管 ──
+    const gameViews=Array.from(new Set([...Object.keys(runs).filter(k=>runs[k]>0),...(playing?[playing]:[])])).map(id=>
+        <div key={id} style={{display:playing===id?"contents":"none"}}>
+          <MixologyGame active={playing===id} sessionId={id} onSwitch={setPlaying}
+            onRun={phase=>{
+                const value=phase==="running"?Date.now():selected.current===id?0:phase==="done"?-1:-2;
+                setRuns(prev=>({...prev,[id]:value}));
+                if(phase!=="running")refresh();
+            }}
+            onBack={()=>{setPlaying(null);refresh()}} onToast={showToast}/>
+        </div>);
     if (playing) {
         return (
             <div className="mixology-app">
                 <SessionCustomCSS css={appCss} scope=".mixology-app" nightKey={nightSlotKeys.mixology} />
-                <MixologyGame
-                    key={playing} onSwitch={setPlaying}
-                    sessionId={playing}
-                    onBack={() => { setPlaying(null); refresh(); }}
-                    onToast={showToast}
-                />
+                {gameViews}
                 {confirm ? (
                 <MixConfirm
                     title={confirm.title}
@@ -673,6 +686,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
     return (
         <div className="mixology-app">
             <SessionCustomCSS css={appCss} scope=".mixology-app" nightKey={nightSlotKeys.mixology} />
+            {gameViews}
             <div className="mix-header">
                 <button type="button" className="mix-icon-btn" onClick={onClose} aria-label="关闭"><ChevronLeft size={20} /></button>
                 <div className="mix-header-title">独家<em>特调</em></div>
@@ -967,7 +981,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                         )}
                                         <div className="mix-session-info">
                                             {/* 写了备注：备注当标题，原来的「角色 · 特调名」挪到第二行 */}
-                                            <div className="mix-session-name">{note || label}</div>
+                                            <div className="mix-session-name">{note || label} {runs[session.id]>0?<RunClock start={runs[session.id]}/>:runs[session.id]===-1?" · 有新回复":runs[session.id]===-2?" · 生成中断":null}</div>
                                             <div className="mix-session-sub">{note ? `${label} · ` : ""}{mixRoundCount(session.turns)} 轮 · {formatMixTime(session.updatedAt)}</div>
                                         </div>
                                         <button
@@ -994,7 +1008,7 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                                                     run: () => { deleteMixSession(session.id); refresh(); },
                                                 });
                                             }}
-                                            aria-label="删除对局"
+                                            disabled={runs[session.id]>0} aria-label="删除对局"
                                         >
                                             <Trash2 size={16} />
                                         </button>
@@ -1796,4 +1810,10 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
             {toast ? <div className="mix-toast">{toast}</div> : null}
         </div>
     );
+}
+
+function RunClock({start}:{start:number}){
+    const [now,tick]=useState(Date.now);
+    useEffect(()=>{const timer=setInterval(()=>tick(Date.now()),1000);return ()=>clearInterval(timer)},[]);
+    return <small> · 生成中 {Math.max(0,Math.floor((now-start)/1000))} 秒</small>
 }

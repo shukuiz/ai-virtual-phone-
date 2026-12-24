@@ -44,6 +44,8 @@ import { disposeMixSandboxesForMaterial } from "@/lib/mixology/mechanism-runtime
 const liveMixGames = new Set<string>();
 
 type GameProps = {
+    active:boolean;
+    onRun:(phase:"running"|"done"|"failed")=>void;
     onSwitch:(id:string)=>void;
     sessionId: string;
     onBack: () => void;
@@ -254,7 +256,7 @@ function StateBar({ state }: { state: MixState }) {
     );
 }
 
-export function MixologyGame({ onSwitch, sessionId, onBack, onToast }: GameProps) {
+export function MixologyGame({ active,onRun,onSwitch, sessionId, onBack, onToast }: GameProps) {
     const [session, setSession] = useState<MixSession | null>(() => getMixSession(sessionId));
     const [input, setInput] = useState("");
     const [tools,setTools]=useState<string|null>(null);
@@ -277,6 +279,8 @@ export function MixologyGame({ onSwitch, sessionId, onBack, onToast }: GameProps
     const [liveThink, setLiveThink] = useState("");
     const liveThinkRef = useRef("");
     const liveFrameRef = useRef(0);
+    const shown=useRef(active);
+    useEffect(()=>{shown.current=active;if(active){setLive(liveRef.current);setLiveThink(liveThinkRef.current)}},[active]);
     const busyRef = useRef(false);
     const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
     /**
@@ -991,6 +995,8 @@ export function MixologyGame({ onSwitch, sessionId, onBack, onToast }: GameProps
         stoppedRef.current = false;
         setBusy(true);
         busyRef.current = true;
+        let completed=false;
+        onRun("running");
         liveRef.current = "";
         setLive("");
         liveThinkRef.current = "";
@@ -999,7 +1005,7 @@ export function MixologyGame({ onSwitch, sessionId, onBack, onToast }: GameProps
         const onDelta = (chunk: string, kind?: "think") => {
             if (kind === "think") liveThinkRef.current += chunk;
             else liveRef.current += chunk;
-            if (liveFrameRef.current) return;
+            if (!shown.current || liveFrameRef.current) return;
             liveFrameRef.current = window.requestAnimationFrame(() => {
                 liveFrameRef.current = 0;
                 setLive(liveRef.current);
@@ -1017,6 +1023,7 @@ export function MixologyGame({ onSwitch, sessionId, onBack, onToast }: GameProps
             if (stoppedRef.current) onToast("已停止输出");
             // 写到一半超时 / 断线：写出来的已经存下了，在这条下面标「没写完」
             const cut = result && typeof result === "object" && "cutOff" in result ? (result as { cutOff?: string; turn?: { id: string } }) : null;
+            completed=!cut?.cutOff && !controller.signal.aborted;
             const story=getMixSession(sessionId);
             if (story?.proactiveChat && opts?.send && !cut?.cutOff && !controller.signal.aborted && story.turns.at(-1)?.role==="assistant") {
                 try {
@@ -1055,6 +1062,7 @@ export function MixologyGame({ onSwitch, sessionId, onBack, onToast }: GameProps
             liveThinkRef.current = "";
             setLiveThink("");
             busyRef.current = false;
+            onRun(completed?"done":"failed");
             setBusy(false);
         }
     };

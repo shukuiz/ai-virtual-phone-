@@ -295,6 +295,7 @@ export function ApiConfigEditorSheet({
                                         />
                                     )}
                                 </div>
+                                {config.defaultModel.trim() && <ModelPrices key={JSON.stringify([config.id,config.defaultModel])} storageKey={"float.price."+JSON.stringify([config.id,config.defaultModel])}/>}
                                 {(() => {
                                     const hint = config.defaultModel.trim().match(/[-_/@](0[.]\d+)$/)?.[1];
                                     return hint && Number(hint)>0 ? <small>模型名末尾可能标价 {hint}，请向服务商核对单位和计费方式。</small> : null;
@@ -485,4 +486,20 @@ export function useApiRowSwipe(options?: { flat?: boolean; skin?: ApiPickerSkin 
     ) : null;
 
     return { wrap, allowPick, editor, revision };
+}
+
+function ModelPrices({storageKey}:{storageKey:string}) {
+    const [rates,setRates]=useState<string[]>(()=>{
+        try {const r=JSON.parse(localStorage.getItem(storageKey)||"[]");return Array.isArray(r)?r:[]}catch{return []}
+    });
+    const [failed,setFailed]=useState(false);
+    return <details><summary>模型价格 · {rates.some(Boolean)?"手动记录":"暂无报价，点此填写"}</summary>
+        <small>每百万 Token，按服务商结算币种填写，仅本机参考</small>
+        {["输入","输出","缓存读取","缓存写入"].map((label,i)=><label key={label}>{label}
+        <input className="ui-input" type="number" min="0" step="any" inputMode="decimal" value={rates[i]??""} onChange={e=>{
+            const a=rates.slice();a[i]=e.target.value;setRates(a);
+            try{localStorage.setItem(storageKey,JSON.stringify(a));setFailed(false)}catch{setFailed(true)}
+        }}/></label>)}
+        {failed && <small>本机保存失败</small>}
+    </details>
 }
