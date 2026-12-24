@@ -39,6 +39,8 @@ export type LlmRequestPayload = {
     headers: Record<string, string>;
     body: Record<string, unknown>;
     providerKind: LlmProviderKind;
+    /** Model sampling compatibility is isolated by the saved API configuration. */
+    samplingConfigId?: string;
     messagesForLog: { role: string; content: string | LLMContentPart[]; marker?: string }[];
     /** 需要经本站 /api/llm-proxy 服务端转发（OpenCode 网关未开放浏览器 CORS 时置 true） */
     serverProxy?: boolean;
@@ -549,6 +551,7 @@ function buildOpenAICompatibleRequest(
         headers: buildRequestHeaders(config, baseUrl),
         body,
         providerKind: "openai-compatible",
+        samplingConfigId: config.id,
         messagesForLog: messages.map(messageForLog),
     };
 }
@@ -607,6 +610,7 @@ function buildAnthropicRequest(
         headers: buildRequestHeaders(config, baseUrl),
         body,
         providerKind: "anthropic",
+        samplingConfigId: config.id,
         messagesForLog: messages.map(messageForLog),
     };
 }
@@ -693,6 +697,7 @@ function buildGeminiRequest(
         headers,
         body,
         providerKind: "gemini",
+        samplingConfigId: config.id,
         messagesForLog: messages.map(messageForLog),
     };
 }
