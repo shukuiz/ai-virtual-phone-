@@ -18,7 +18,7 @@ import {
     fetchResourceHubText,
     loadResourceHubSource,
     purgeShareIndexCache,
-    resolveResourceHubAssetUrl,
+    buildMirrorUrls, resolveResourceHubAssetUrl,
     saveResourceHubSource,
 } from "@/lib/resource-hub-client";
 import {
@@ -321,14 +321,26 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
         editDescRef.current?.setMarkup(editEntry.description);
     }, [editEntry]);
 
+    const sequence=useRef(0);
     const reload = useCallback((activeSource: ResourceHubSource, options?: { purge?: boolean }) => {
         setLoadState("loading");
         setLoadError("");
+        const id=++sequence.current;
+        const key=buildMirrorUrls(activeSource,"float-directory.json")[0];
+        let cached=false, finished=false;
+        if(typeof caches!=="undefined")void caches.open("float-directory-v1").then(c=>c.match(key)).then(r=>r?.json()).then(data=>{
+            if(data && !finished && id===sequence.current){cached=true;setIndex(data);setLoadState("ready")}
+        }).catch(()=>{});
         const run = () => fetchShareIndex(activeSource)
-            .then(data => { setIndex(data); setLoadState("ready"); })
+            .then(data => {
+                if(id!==sequence.current)return;
+                finished=true;setIndex(data);setLoadState("ready");
+                if(typeof caches!=="undefined")void caches.open("float-directory-v1").then(c=>id===sequence.current?c.put(key,new Response(JSON.stringify(data))):undefined).catch(()=>{});
+            })
             .catch(err => {
+                if(id!==sequence.current)return;
                 setLoadError(err instanceof Error ? err.message : String(err));
-                setLoadState("error");
+                if(!cached)setLoadState("error");
             });
         if (options?.purge) {
             // 手动刷新时先强刷 CDN，让新上架的资源尽快可见
@@ -761,7 +773,7 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
         <button key={entry.path} className="rh-entry" onClick={() => { setActiveEntry(entry); setSelectedFile(entry.files[0] ?? null); }}>
             {entry.images.length > 0 ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img className="rh-entry-thumb" src={resolveResourceHubAssetUrl(source, entry.images[0])} alt="" loading="lazy" />
+                <HubPreview source={source} path={entry.images[0]} version={entry.updatedAt} small />
             ) : (
                 <span className="rh-entry-thumb rh-entry-thumb-blank">📄</span>
             )}
@@ -786,7 +798,11 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                     <span className="rh-titlebar-controls">
                         <button className="rh-tb-btn" aria-label="集市样式" onClick={() => setShowCssEditor(true)}><Palette size={15} strokeWidth={2.25} /></button>
                         <button className="rh-tb-btn" aria-label="资源仓库设置" onClick={() => { setSourceDraft(source); setShowSourceEditor(true); }}><Settings size={15} strokeWidth={2.25} /></button>
-                        <button className="rh-tb-btn" aria-label="刷新" disabled={loadState === "loading"} onClick={() => reload(source, { purge: true })}>
+                        <button className="rh-tb-btn" aria-label="清除预览缓存" onClick={async()=>{
+                    if(typeof caches==="undefined"||!confirm("清除本机集市缩略图和目录缓存？"))return;
+                    try{await Promise.all(["float-thumbs-v1","float-directory-v1"].map(k=>caches.delete(k)));onNotice?.("已清除缓存")}catch{onNotice?.("清除失败")}
+                }}>清缓存</button>
+                <button className="rh-tb-btn" aria-label="刷新" disabled={loadState === "loading"} onClick={() => reload(source, { purge: true })}>
                             {loadState === "loading" ? <PixelHourglass size={13} /> : <RotateCw size={15} strokeWidth={2.25} />}
                         </button>
                         <button className="rh-tb-btn" aria-label="关闭" onClick={onClose}><X size={15} strokeWidth={2.75} /></button>
@@ -1071,7 +1087,7 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                                             onClick={e => { e.stopPropagation(); setPreviewImage(url); }}
                                         >
                                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                                            <img src={url} alt="" loading="lazy" />
+                                            <HubPreview source={source} path={img} version={activeEntry.updatedAt} />
                                         </div>
                                     );
                                 })}
@@ -2648,4 +2664,79 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
             <SessionCustomCSS css={hubCss} scope=".rh-root" nightKey={nightSlotKeys.resourceHub} />
         </div>
     );
+}
+
+let previewActive=0;
+const previewQueue:Array<()=>void>=[];
+async function schedulePreview(work:()=>Promise<void>){
+    if(previewActive>=4)await new Promise<void>(resolve=>previewQueue.push(resolve));
+    else previewActive++;
+    try{await work()}finally{
+        const next=previewQueue.shift();
+        if(next)next();else previewActive--;
+    }
+}
+function HubPreview({source,path,version,small}:{source:ResourceHubSource,path:string,version?:string,small?:boolean}){
+    const ref=useRef<HTMLImageElement>(null);
+    const [src,setSrc]=useState("");
+    const urls=JSON.stringify(/^https?:/i.test(path)?[path]:buildMirrorUrls(source,path));
+    useEffect(()=>{
+        const img=ref.current;
+        if(!img)return;
+        let disposed=false,local="",attempt:AbortController|undefined;
+        const mirrors:string[]=JSON.parse(urls);
+        setSrc("");
+        async function load(){
+            const size=small?224:960;
+            const key=new URL(mirrors[0]);
+            key.searchParams.set("floatPreview",size+"-"+(version||Math.floor(Date.now()/86400000)));
+            let cache:Cache|undefined;
+            let blob:Blob|undefined;
+            try{
+                cache=await caches.open("float-thumbs-v1");
+                blob=await (await cache.match(key.href))?.blob();
+            }catch{}
+            if(!blob)for(const url of mirrors){
+                if(disposed)return;
+                const controller=attempt=new AbortController();
+                const timer=setTimeout(()=>controller.abort(),6500);
+                try{
+                    const res=await fetch(url,{signal:controller.signal,credentials:"omit"});
+                    if(!res.ok)continue;
+                    const original=await res.blob();
+                    if(disposed)return;
+                    const image=new Image();
+                    image.src=URL.createObjectURL(original);
+                    try{
+                        await image.decode();
+                        if(disposed)return;
+                        const scale=Math.min(1,size/Math.max(image.naturalWidth,image.naturalHeight));
+                        const canvas=document.createElement("canvas");
+                        canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
+                        canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+                        const ctx=canvas.getContext("2d");
+                        if(!ctx){blob=original;break}
+                        ctx.drawImage(image,0,0,canvas.width,canvas.height);
+                        blob=await new Promise<Blob|null>(done=>canvas.toBlob(done,"image/webp",0.84))??original;
+                        if(cache && blob.size<1500000 && !disposed){
+                            const c=cache;
+                            void c.put(key.href,new Response(blob)).then(async()=>{
+                                const keys=await c.keys();
+                                for(const k of keys.slice(0,Math.max(0,keys.length-180)))await c.delete(k);
+                            }).catch(()=>{});
+                        }
+                        break;
+                    }finally{URL.revokeObjectURL(image.src)}
+                }catch{}finally{clearTimeout(timer)}
+            }
+            if(!disposed)setSrc(blob?(local=URL.createObjectURL(blob)):mirrors[0]);
+        }
+        const start=()=>void schedulePreview(async()=>{if(!disposed)await load()}).catch(()=>{if(!disposed)setSrc(mirrors[0])});
+        const observer=typeof IntersectionObserver==="undefined"?null:new IntersectionObserver(entries=>{
+            if(entries.some(e=>e.isIntersecting)){observer?.disconnect();start()}
+        },{rootMargin:"240px"});
+        if(observer)observer.observe(img);else start();
+        return ()=>{disposed=true;observer?.disconnect();attempt?.abort();if(local)URL.revokeObjectURL(local)};
+    },[urls,version,small]);
+    return <img ref={ref} className={small?"rh-entry-thumb":undefined} src={src||undefined} alt="" decoding="async" style={!small&&!src?{minHeight:180}:undefined}/>;
 }
