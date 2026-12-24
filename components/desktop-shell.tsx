@@ -4103,11 +4103,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (px===0) {
       cancelAnimationFrame(g.frame);
       g.frame=0;
-      swipeLayerRef.current?.style.removeProperty("--swipe-drag");
+      swipeLayerRef.current?.style.removeProperty("transform");
     } else if (!g.frame) {
       g.frame=requestAnimationFrame(()=>{
         g.frame=0;
-        swipeLayerRef.current?.style.setProperty("--swipe-drag",g.offset+"px");
+        const layer = swipeLayerRef.current;
+        if (layer) layer.style.transform = `translate3d(calc(${-100 * currentPageIndexRef.current}% + ${g.offset}px),0,0)`;
       });
     }
   }, []);

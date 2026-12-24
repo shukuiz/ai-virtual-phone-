@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore, type ReactNode as PreviewNode, forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useSyncExternalStore, type ReactNode as PreviewNode, forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL_VISIBLE_MESSAGE_COUNT, CHAT_LOAD_MORE_MESSAGE_COUNT, CHAT_REQUEST_REPLY_EVENT, loadChatAppSettings, loadChatMessages, loadChatContacts, loadChatSessions, saveChatSessions, pushChatMessage, updateChatMessage, deleteChatMessage, deleteChatMessagesFrom, deleteChatMessagesByIds, retractChatMessage, editChatMessage, updateMessageMediaData, replaceResponseBatchWithParts, editableRawForResponseBatch, replaceGroupResponseRound, applyCharacterAvatarChange, CHAT_AVATAR_OVERRIDES_CHANGED_EVENT, isReadingDiscussMessage, isSystemInstructionMessage, isScreenChatNotice, formatScreenChatNotice, createResponseBatchId, createResponseRoundId, getLatestStateValues, getLatestCharacterStateValues, compareChatMessages, isSessionStreamingEnabled, canCarryFoldedPanel, CALL_SYSTEM_TEXT_RE } from "@/lib/chat-storage";
 import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXmlTagBlocks } from "@/lib/stream-preview";
 import type { StateValue } from "@/lib/chat-storage";
@@ -1320,6 +1320,9 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const offlineStreamAccumRef = useRef("");
     // 群聊/单聊流式预览解析的 rAF 合并帧（限频：一帧最多解析一次全文）
     const streamParseFrameRef = useRef(0);
+    // Coalesce token bursts more aggressively while the keyboard is active.
+    const previewDelay = () => document.activeElement instanceof HTMLTextAreaElement
+        ? 135 : streamAccumRef.current.length > 4500 ? 100 : 55;
     // 线上流式预览的节流句柄（与 rAF 分开：改成 setTimeout 节流后不再需要 rAF 帧）
     const streamParseTimerRef = useRef(0);
     // 线下模式流式预览解析的 rAF 合并帧（独立于线上，避免互相干扰）
@@ -2578,7 +2581,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     // 卸载时清理挂起的流式预览 rAF 帧，防止切会话后回调残留触发 setState
     useEffect(() => {
         return () => {
-            if (streamParseFrameRef.current) cancelAnimationFrame(streamParseFrameRef.current);
+            if (streamParseFrameRef.current) clearTimeout(streamParseFrameRef.current);
             if (streamParseTimerRef.current) clearTimeout(streamParseTimerRef.current);
             if (offlineStreamFrameRef.current) cancelAnimationFrame(offlineStreamFrameRef.current);
             if (streamFollowRef.current) cancelAnimationFrame(streamFollowRef.current);
@@ -3460,7 +3463,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     stateValues: stateValues.length > 0 ? stateValues : undefined,
                     freshStateValues,
                 });
-                setMessages(prev => [...prev, aiMsg]);
+                startTransition(() => setMessages(prev => [...prev, aiMsg]));
             }
             return { hasVisible: false, stateValues, triggerCall, hasDecline };
         }
@@ -4207,7 +4210,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         streamAccumRef.current += delta;
                         // 群聊全文解析较重：合并到 rAF 下一帧执行，避免一帧多段增量重复解析
                         if (streamParseFrameRef.current) return;
-                        streamParseFrameRef.current = window.requestAnimationFrame(() => {
+                        streamParseFrameRef.current = window.setTimeout(() => {
                             streamParseFrameRef.current = 0;
                             if (!isCurrentGeneration()) return;
                             const nameToId = new Map(groupCharacters.map(item => [item.name, item.id]));
@@ -4220,13 +4223,13 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                     texts: splitStreamPreviewSegments(cleanStreamText(item.responseText, { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })),
                                 }));
                             setStreamPreview({ parts });
-                        });
+                        }, previewDelay());
                     },
                     onTextPart: async (text, senderInfo, options) => {
                         if (!isCurrentGeneration()) return;
                         // 本轮群聊内容经 onTextPart 落库后重置，供下一轮（工具轮）重新预览
                         if (streamParseFrameRef.current) {
-                            cancelAnimationFrame(streamParseFrameRef.current);
+                            clearTimeout(streamParseFrameRef.current);
                             streamParseFrameRef.current = 0;
                         }
                         streamAccumRef.current = "";
@@ -4277,7 +4280,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             streamedImageReplacementTasks.push(scheduleGeneratedImageReplacement(msg, senderInfo.characterId, generationGuard));
                             attachedState = true;
                             savedAnyPart = true;
-                            setMessages(prev => [...prev, msg]);
+                            startTransition(() => setMessages(prev => [...prev, msg]));
                         }
                         if (!savedAnyPart && (statusPanel || innerMonologue || roundReasoning)) {
                             throwIfGenerationStopped(generationGuard);
@@ -4299,7 +4302,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                 senderCharacterId: senderInfo.characterId,
                                 senderName: senderInfo.characterName,
                             });
-                            setMessages(prev => [...prev, msg]);
+                            startTransition(() => setMessages(prev => [...prev, msg]));
                         }
                     },
                     onToolNotice: (notice) => {
@@ -4388,18 +4391,18 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         streamAccumRef.current += delta;
                         // 预览更新合并到 rAF 下一帧：每帧最多一次全文净化+setState，避免高频增量卡顿
                         if (streamParseFrameRef.current) return;
-                        streamParseFrameRef.current = window.requestAnimationFrame(() => {
+                        streamParseFrameRef.current = window.setTimeout(() => {
                             streamParseFrameRef.current = 0;
                             if (!isCurrentGeneration()) return;
                             setStreamPreview({ texts: splitStreamPreviewSegments(cleanStreamText(streamAccumRef.current, { stripXmlTags: streamPreviewTagConfig.online, stripLiterals: streamPreviewTagConfig.stripTexts })) });
-                        });
+                        }, previewDelay());
                     },
                     onTextPart: async (text, _senderInfo, options) => {
                         if (!isCurrentGeneration()) return;
                         // 本轮流式已结束且内容经 splitAndSaveAIMessages 落库：清掉预览、重置累积，
                         // 供下一轮（工具轮）重新累积预览
                         if (streamParseFrameRef.current) {
-                            cancelAnimationFrame(streamParseFrameRef.current);
+                            clearTimeout(streamParseFrameRef.current);
                             streamParseFrameRef.current = 0;
                         }
                         streamAccumRef.current = "";
@@ -4456,7 +4459,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             toolExecutionId,
                             nativeToolResult: { toolCallId, name, content },
                         });
-                        setMessages(prev => [...prev, msg]);
+                        startTransition(() => setMessages(prev => [...prev, msg]));
                         resolveNativeToolCall(session.id, generationRunId, toolCallId);
                     },
                     onToolExecution: (results, _historyContent, options) => {
