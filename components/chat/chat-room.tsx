@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useSyncExternalStore, type ReactNode as PreviewNode, forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL_VISIBLE_MESSAGE_COUNT, CHAT_LOAD_MORE_MESSAGE_COUNT, CHAT_REQUEST_REPLY_EVENT, loadChatAppSettings, loadChatMessages, loadChatContacts, loadChatSessions, saveChatSessions, pushChatMessage, updateChatMessage, deleteChatMessage, deleteChatMessagesFrom, deleteChatMessagesByIds, retractChatMessage, editChatMessage, updateMessageMediaData, replaceResponseBatchWithParts, editableRawForResponseBatch, replaceGroupResponseRound, applyCharacterAvatarChange, CHAT_AVATAR_OVERRIDES_CHANGED_EVENT, isReadingDiscussMessage, isSystemInstructionMessage, isScreenChatNotice, formatScreenChatNotice, createResponseBatchId, createResponseRoundId, getLatestStateValues, getLatestCharacterStateValues, compareChatMessages, isSessionStreamingEnabled, canCarryFoldedPanel, CALL_SYSTEM_TEXT_RE } from "@/lib/chat-storage";
 import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXmlTagBlocks } from "@/lib/stream-preview";
 import type { StateValue } from "@/lib/chat-storage";
@@ -734,6 +734,11 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     const [inputText, setInputText] = useState("");
     // 输入框是 uncontrolled 的：真实值以 DOM 为准，这里只是给表情包联想等功能
     // 提供一份「下一帧同步」的副本，不参与受控渲染。
+    const inputFrame = useRef<number | null>(null);
+    useEffect(() => () => {
+        if (inputFrame.current !== null) cancelAnimationFrame(inputFrame.current);
+        inputFrame.current = null;
+    }, []);
     const inputTextRef = useRef("");
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const themeMenu = useThemeInputMenu();
@@ -911,7 +916,10 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                     // 高度计算同样推到下一帧，不在按键的同一帧里做同步布局。
                     inputTextRef.current = next;
                     setSuggestClosed(false);
-                    requestAnimationFrame(() => {
+                    if (inputFrame.current !== null) cancelAnimationFrame(inputFrame.current);
+                    inputFrame.current = requestAnimationFrame(() => {
+                        inputFrame.current = null;
+                        if (target !== textareaRef.current) return;
                         // 读这一帧时框里的实际内容：同一帧里点了发送、框已经清空的话，
                         // 不能再把发出去的字写回 state
                         setInputText(target.value);
@@ -1250,6 +1258,38 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     );
 }));
 
+type ChatPreview = {
+    texts?: string[];
+    parts?: { characterId: string; characterName: string; texts: string[] }[];
+};
+
+// Only the live tail subscribes. Token updates never invalidate the history tree.
+function createPreviewStore() {
+    let value: ChatPreview | null = null;
+    const listeners = new Set<() => void>();
+    return {
+        read: () => value,
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        publish(next: ChatPreview | null) {
+            if (value === next) return;
+            value = next;
+            listeners.forEach(listener => listener());
+        },
+    };
+}
+function LiveChatTail({ store, follow, children }: {
+    store: ReturnType<typeof createPreviewStore>;
+    follow: () => void;
+    children: (value: ChatPreview) => PreviewNode;
+}) {
+    const value = useSyncExternalStore(store.subscribe, store.read, store.read);
+    useLayoutEffect(() => { if (value) follow(); }, [value, follow]);
+    return value ? <>{children(value)}</> : null;
+}
+
 export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [liveCSS, setLiveCSS] = useState(session.customCSS || "");
     const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -1273,11 +1313,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [pendingOfflineUserText, setPendingOfflineUserText] = useState("");
     const [isOfflineGenerating, setIsOfflineGenerating] = useState(false);
     // 流式生成预览：线上（单聊/群聊）与线下各一份，生成中实时刷新，结束后清空
-    const [streamPreview, setStreamPreview] = useState<null | {
-        /** 单聊：按空行定型的分段气泡列表，最后一段在打字 */
-        texts?: string[];
-        parts?: { characterId: string; characterName: string; texts: string[] }[];
-    }>(null);
+    const previewStore = useMemo(createPreviewStore, [session.id]);
+    const setStreamPreview = previewStore.publish;
     const [offlineStreamPreview, setOfflineStreamPreview] = useState<null | { content: string; summary: string }>(null);
     const streamAccumRef = useRef("");
     const offlineStreamAccumRef = useRef("");
@@ -2502,7 +2539,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         if (!el || typeof ResizeObserver === "undefined") return;
         const pinToBottom = () => {
             if (!isNearBottomRef.current || loadingMoreRef.current || loadMoreAnchorRef.current || pendingSearchJumpRef.current) return;
-            if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTop = el.scrollHeight;
+            followStreamScroll();
         };
         const resizeObserver = new ResizeObserver(pinToBottom);
         resizeObserver.observe(el);
@@ -2527,13 +2564,16 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             streamFollowRef.current = 0;
             if (!isNearBottomRef.current) return;
             const el = scrollRef.current;
-            if (el) el.scrollTop = el.scrollHeight;
+            if (el && !loadingMoreRef.current && !loadMoreAnchorRef.current && !pendingSearchJumpRef.current) {
+                const height = el.scrollHeight;
+                if (height - el.scrollTop - el.clientHeight > 1) el.scrollTop = height;
+            }
         });
     }, []);
     useLayoutEffect(() => {
-        if (!streamPreview && !offlineStreamPreview) return;
+        if (!offlineStreamPreview) return;
         followStreamScroll();
-    }, [streamPreview, offlineStreamPreview, offlineMode, followStreamScroll]);
+    }, [offlineStreamPreview, offlineMode, followStreamScroll]);
 
     // 卸载时清理挂起的流式预览 rAF 帧，防止切会话后回调残留触发 setState
     useEffect(() => {
@@ -4146,6 +4186,15 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         streamAccumRef.current = "";
         setStreamPreview(null);
         try {
+            // Hold the generation lock, but let the outgoing bubble paint before prompt assembly.
+            await new Promise<void>(resolve => {
+                const timer = window.setTimeout(resolve, 60);
+                window.requestAnimationFrame(() => {
+                    window.clearTimeout(timer);
+                    window.setTimeout(resolve, 0);
+                });
+            });
+            if (!isCurrentGeneration()) return;
             const latestMessages = loadChatMessages(session.id);
             if (session.isGroup) {
                 const streamedImageReplacementTasks: Promise<unknown>[] = [];
@@ -5988,6 +6037,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     }, [displayMessages]);
 
     const projectedMessages = useMemo<RenderChatMessage[]>(() => {
+        if (!displayRegexes.length) return dedupedMessages;
         const batches = new Map<string, ChatMessage[]>();
         for (const msg of dedupedMessages) {
             if (msg.role !== "assistant" || !msg.responseBatchId || !msg.rawResponseText?.trim()) continue;
@@ -6082,7 +6132,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             }
         }
         return projected;
-    }, [dedupedMessages, normalizeDisplayParts, renderDisplayText]);
+    }, [dedupedMessages, normalizeDisplayParts, renderDisplayText, displayRegexes]);
 
     // Build a map: startMsgId → { startIdx, endIdx, duration }
     // and a set of all message indices that belong to a voice call group
@@ -7374,7 +7424,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     );
                 })}
                 {/* 流式生成预览：生成中实时显示原文增量，结束后由正式消息替换 */}
-                {!offlineMode && streamPreview && (
+                {!offlineMode && <LiveChatTail store={previewStore} follow={followStreamScroll}>{streamPreview => (
                     <div className="chat-stream-preview" data-ui="stream-preview">
                         {session.isGroup && streamPreview.parts && streamPreview.parts.length > 0 ? (
                             /* 按空行定型：写完的段落立即成为独立气泡（与最终拆条同规则），只有最后一段带光标打字 */
@@ -7424,7 +7474,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             })
                         ) : null}
                     </div>
-                )}
+                )}</LiveChatTail>}
                 {/* Scroll anchor: browser keeps this in view when content above changes height */}
                 <div style={{ overflowAnchor: 'auto', height: 1 }} />
             </div>
