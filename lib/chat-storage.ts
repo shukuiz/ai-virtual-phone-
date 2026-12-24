@@ -568,20 +568,51 @@ export function compareChatMessages(a: ChatMessage, b: ChatMessage): number {
     return a.id.localeCompare(b.id);
 }
 
-function getSortedSessionMessages(sessionId: string): ChatMessage[] {
-    return _loadAllMessages()
-        .filter(m => m.sessionId === sessionId)
-        .sort(compareChatMessages);
+// Index only metadata and references. Never expose the mutable bucket to callers.
+type SessionBucket = { rows: ChatMessage[]; max: number; dirty: boolean };
+const buckets = new Map<string, SessionBucket>();
+let indexedSource: ChatMessage[] | undefined;
+let indexedCount = 0;
+function invalidateMessageIndex() {
+    indexedSource = undefined;
+    buckets.clear();
 }
-
-function getNextMessageOrder(sessionId: string): number {
-    let maxOrder = -1;
-    for (const msg of _messagesCache) {
-        if (msg.sessionId !== sessionId) continue;
-        const order = getStableMessageOrder(msg);
-        if (order !== null && order > maxOrder) maxOrder = order;
+function sessionBucket(id: string): SessionBucket {
+    let bucket = buckets.get(id);
+    if (!bucket) {
+        bucket = { rows: [], max: -1, dirty: false };
+        buckets.set(id, bucket);
     }
-    return maxOrder + 1;
+    return bucket;
+}
+function getSessionBucket(sessionId: string): SessionBucket {
+    // Bulk updates replace the array. Appends need only index the new tail.
+    if (indexedSource !== _messagesCache) {
+        buckets.clear();
+        indexedSource = _messagesCache;
+        indexedCount = 0;
+    }
+    while (indexedCount < _messagesCache.length) {
+        const msg = _messagesCache[indexedCount++];
+        const bucket = sessionBucket(msg.sessionId);
+        const prev = bucket.rows[bucket.rows.length - 1];
+        const order = getStableMessageOrder(msg);
+        if (prev && (order === null || getStableMessageOrder(prev) === null || compareChatMessages(prev, msg) > 0)) bucket.dirty = true;
+        bucket.rows.push(msg);
+        if (order !== null && order > bucket.max) bucket.max = order;
+    }
+    return sessionBucket(sessionId);
+}
+function getSortedSessionMessages(sessionId: string, limit?: number): ChatMessage[] {
+    const bucket = getSessionBucket(sessionId);
+    if (bucket.dirty) {
+        bucket.rows.sort(compareChatMessages);
+        bucket.dirty = false;
+    }
+    return bucket.rows.slice(limit && limit < bucket.rows.length ? -limit : 0);
+}
+function getNextMessageOrder(sessionId: string): number {
+    return getSessionBucket(sessionId).max + 1;
 }
 
 function reindexSessionMessageOrders(sessionId: string): void {
@@ -594,6 +625,7 @@ function reindexSessionMessageOrders(sessionId: string): void {
     });
 
     if (changed.size === 0) return;
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.map(msg => changed.get(msg.id) || msg);
     dbPutMessages([...changed.values()]);
 }
@@ -614,6 +646,7 @@ export function reindexSessionMessageOrdersByTime(sessionId: string): void {
     });
 
     if (changed.size > 0) {
+        invalidateMessageIndex();
         _messagesCache = _messagesCache.map(msg => changed.get(msg.id) || msg);
         dbPutMessages([...changed.values()]);
     }
@@ -867,6 +900,7 @@ function redirectMessagesToPreferredSessions(redirects: Map<string, string>): nu
     const affectedSessionIds = new Set<string>();
     const changedMessages: ChatMessage[] = [];
 
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.map(message => {
         const nextSessionId = redirects.get(message.sessionId);
         if (!nextSessionId || nextSessionId === message.sessionId) return message;
@@ -1059,6 +1093,7 @@ export function hydrateChatStorage(): Promise<void> {
     if (_hydratePromise) return _hydratePromise;
     _hydratePromise = initChatDb().then(data => {
         const normalizedToolHistory = normalizeLegacyTextToolHistory(data.messages);
+        invalidateMessageIndex();
         _messagesCache = normalizedToolHistory.items;
         if (normalizedToolHistory.changedMessages.length > 0) {
             dbPutMessages(normalizedToolHistory.changedMessages);
@@ -1223,6 +1258,7 @@ export function reassignChatSessionMessages(fromSessionId: string, toSessionId: 
     const changed: ChatMessage[] = [];
     const fromFanwai = CHAT_FANWAI_SESSION_PREFIX + fromSessionId;
     const toFanwai = CHAT_FANWAI_SESSION_PREFIX + toSessionId;
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.map(message => {
         // 番外跟着正篇一起挪
         if (message.sessionId === fromFanwai) {
@@ -1243,9 +1279,7 @@ export function reassignChatSessionMessages(fromSessionId: string, toSessionId: 
 
 // ── CRUD for Messages ─────────────────────────
 export function loadChatMessages(sessionId: string, limit?: number): ChatMessage[] {
-    const all = getSortedSessionMessages(sessionId);
-    if (limit && limit < all.length) return all.slice(-limit);
-    return all;
+    return getSortedSessionMessages(sessionId, limit);
 }
 
 function createMessageId(): string {
@@ -1572,6 +1606,7 @@ function syncDeletedResponseBatchMetadata(deletedMessages: ChatMessage[]): void 
     }
 
     if (changed.size === 0) return;
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.map(message => changed.get(message.id) || message);
     dbPutMessages([...changed.values()]);
 }
@@ -1620,6 +1655,7 @@ function carryFoldedPanelToRemainingBatch(deletedMessages: ChatMessage[]): void 
         changed.set(target.id, next);
     }
     if (changed.size === 0) return;
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.map(message => changed.get(message.id) || message);
     dbPutMessages([...changed.values()]);
 }
@@ -1664,6 +1700,7 @@ function dropUserReactionsOfDeletedNotices(deletedMessages: readonly ChatMessage
         if (_messagesCache.some(m => isUserReactionNotice(m) && m.mediaData?.reactionTargetId === targetId)) continue;
         const next = { ...target };
         delete next.userReaction;
+        invalidateMessageIndex();
         _messagesCache[idx] = next;
         changed.push(next);
     }
@@ -1814,6 +1851,7 @@ export function replaceAvatarOverrideRef(oldRef: string, newRef: string): void {
     });
     if (changedSessions.length > 0) saveChatSessions(nextSessions);
     const changedMessages: ChatMessage[] = [];
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.map(message => {
         if (message.mediaType !== "avatar_change" || !message.mediaData) return message;
         const { avatarRef, avatarPrevRef } = message.mediaData;
@@ -1844,6 +1882,7 @@ export function deleteChatMessage(messageId: string) {
 
     const deletedMessages = expandToolExecutionDeleteSet([targetMsg]);
     const deletedIds = new Set(deletedMessages.map(message => message.id));
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.filter(message => !deletedIds.has(message.id));
     carryFoldedPanelToRemainingBatch(deletedMessages);
     syncDeletedResponseBatchMetadata(deletedMessages);
@@ -1883,6 +1922,7 @@ export function deleteChatMessagesFrom(messageId: string) {
     const deletedIds = deletedMessages.map(m => m.id);
     const deletedIdSet = new Set(deletedIds);
 
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.filter(m => !deletedIdSet.has(m.id));
     syncDeletedResponseBatchMetadata(deletedMessages);
     dropUserReactionsOfDeletedNotices(deletedMessages);
@@ -1919,6 +1959,7 @@ export function deleteChatMessagesByIds(sessionId: string, messageIds: string[])
     if (deletedIds.length === 0) return 0;
 
     const deletedIdSet = new Set(deletedIds);
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.filter(m => m.sessionId !== sessionId || !deletedIdSet.has(m.id));
     carryFoldedPanelToRemainingBatch(deletedMessages);
     syncDeletedResponseBatchMetadata(deletedMessages);
@@ -1949,6 +1990,7 @@ export function deleteChatMessagesByIds(sessionId: string, messageIds: string[])
 export function editChatMessage(messageId: string, newContent: string) {
     const msgIdx = _messagesCache.findIndex(m => m.id === messageId);
     if (msgIdx !== -1) {
+        invalidateMessageIndex();
         _messagesCache[msgIdx] = { ..._messagesCache[msgIdx], content: newContent };
         dbPutMessage(_messagesCache[msgIdx]);
 
@@ -1967,6 +2009,7 @@ export function editChatMessage(messageId: string, newContent: string) {
 export function retractChatMessage(messageId: string) {
     const msgIdx = _messagesCache.findIndex(m => m.id === messageId);
     if (msgIdx !== -1) {
+        invalidateMessageIndex();
         _messagesCache[msgIdx] = { ..._messagesCache[msgIdx], isRetracted: true };
         dbPutMessage(_messagesCache[msgIdx]);
 
@@ -1984,6 +2027,7 @@ export function retractChatMessage(messageId: string) {
 
 export function clearChatSessionMessages(sessionId: string) {
     const deletedMessages = _messagesCache.filter(m => m.sessionId === sessionId);
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.filter(m => m.sessionId !== sessionId);
     dbDeleteMessagesBySession(sessionId);
 
@@ -2067,6 +2111,7 @@ export function clearChatSessionToolHistory(sessionId: string): ClearChatSession
     }
 
     const cleanedById = new Map(cleanedMessages.map(msg => [msg.id, msg]));
+    invalidateMessageIndex();
     _messagesCache = _messagesCache
         .filter(msg => msg.sessionId !== sessionId || !deletedIds.has(msg.id))
         .map(msg => cleanedById.get(msg.id) || msg);
@@ -2159,6 +2204,7 @@ export function clearFollowUpSchedule(sessionId: string): void {
 export function updateMessageMediaStatus(messageId: string, newStatus: "pending" | "opened" | "received" | "declined") {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx !== -1) {
+        invalidateMessageIndex();
         _messagesCache[idx] = { ..._messagesCache[idx], mediaData: { ..._messagesCache[idx].mediaData, status: newStatus } };
         dbPutMessage(_messagesCache[idx]);
     }
@@ -2168,6 +2214,7 @@ export function updateMessageMediaStatus(messageId: string, newStatus: "pending"
 export function updateMessageMediaData(messageId: string, data: ChatMessage["mediaData"]) {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx !== -1) {
+        invalidateMessageIndex();
         _messagesCache[idx] = { ..._messagesCache[idx], mediaData: data };
         dbPutMessage(_messagesCache[idx]);
     }
@@ -2176,6 +2223,7 @@ export function updateMessageMediaData(messageId: string, data: ChatMessage["med
 export function updateMessageMediaUrl(messageId: string, mediaUrl: string) {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx !== -1) {
+        invalidateMessageIndex();
         _messagesCache[idx] = { ..._messagesCache[idx], mediaUrl };
         dbPutMessage(_messagesCache[idx]);
     }
@@ -2198,6 +2246,7 @@ export async function persistMessageVoiceAudio(
             mediaUrl,
             mediaData: { ..._messagesCache[idx].mediaData, synthesizedFromText },
         };
+        invalidateMessageIndex();
         _messagesCache[idx] = next;
         dbPutMessage(next);
         return;
@@ -2223,6 +2272,7 @@ export function updateChatMessage(
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx === -1) return null;
 
+    invalidateMessageIndex();
     _messagesCache[idx] = { ..._messagesCache[idx], ...patch };
     const updated = _messagesCache[idx];
     dbPutMessage(updated);
@@ -2314,6 +2364,7 @@ export function syncChatGeneratedImagePromptText(
     }
 
     if (changed.size === 0) return [];
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.map(msg => changed.get(msg.id) || msg);
     const updatedMessages = [...changed.values()];
     dbPutMessages(updatedMessages);
@@ -2335,6 +2386,7 @@ export function replaceMessageWithParts(
     const baseOrder = getStableMessageOrder(original) ?? getNextMessageOrder(original.sessionId);
 
     // Remove original
+    invalidateMessageIndex();
     _messagesCache.splice(idx, 1);
     dbDeleteMessage(originalId);
 
@@ -2366,6 +2418,7 @@ export function replaceMessageWithParts(
             senderName: original.senderName,
             senderIdentityId: original.senderIdentityId,
         };
+        invalidateMessageIndex();
         _messagesCache.splice(idx + i, 0, newMsg);
         dbPutMessage(newMsg);
         newMsgs.push(newMsg);
@@ -2421,6 +2474,7 @@ function carryUserReactions(oldMessages: readonly ChatMessage[], newMessages: Ch
         const to = isUserReactionNotice(msg) ? moved.get(msg.mediaData?.reactionTargetId || "") : undefined;
         if (!to) return;
         const next = { ...msg, mediaData: { ...msg.mediaData, reactionTargetId: to } };
+        invalidateMessageIndex();
         _messagesCache[idx] = next;
         changedNotices.push(next);
     });
@@ -2467,6 +2521,7 @@ export function replaceResponseBatchWithParts(
         .filter(item => isCalendarChangeNotice(item.message));
     const batchIds = new Set(batchMessages.map(m => m.id));
     const deletedIds = batchMessages.filter(m => !isCalendarChangeNotice(m)).map(m => m.id);
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.filter(m => !batchIds.has(m.id));
     dbDeleteMessagesByIds(deletedIds);
 
@@ -2540,6 +2595,7 @@ export function replaceResponseBatchWithParts(
     const newMessages = toolCallMessage ? [...sequenced, toolCallMessage] : sequenced;
     carryUserReactions(batchMessages, newMessages);
 
+    invalidateMessageIndex();
     _messagesCache.splice(insertIdx, 0, ...newMessages);
     dbPutMessages(newMessages);
     reindexSessionMessageOrders(sessionId);
@@ -2609,6 +2665,7 @@ export function replaceGroupResponseRound(
     if (insertIdx === -1) return [];
 
     const deletedIds = roundMessages.map(m => m.id);
+    invalidateMessageIndex();
     _messagesCache = _messagesCache.filter(m => !deletedIds.includes(m.id));
     dbDeleteMessagesByIds(deletedIds);
 
@@ -2642,6 +2699,7 @@ export function replaceGroupResponseRound(
     }));
     carryUserReactions(roundMessages, newMessages);
 
+    invalidateMessageIndex();
     _messagesCache.splice(insertIdx, 0, ...newMessages);
     dbPutMessages(newMessages);
     reindexSessionMessageOrders(sessionId);
