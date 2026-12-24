@@ -356,7 +356,7 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
             const meta = () => ({ id: createMixId("mixmat"), name, createdAt: now, updatedAt: now });
             if (/^chara_card/i.test(str(raw.spec)) || "first_mes" in data) {
                 const openings = [str(data.first_mes), ...(Array.isArray(data.alternate_greetings) ? data.alternate_greetings.map(str) : [])].filter(Boolean);
-                materials.push(normalizeMixCardProfile({ ...meta(), kind: "character", cardRules: readCardRules(data.extensions ?? raw.extensions), charName: name, openings: openings.length ? openings : ["你好。"], profileMode: "freeform",
+                materials.push(normalizeMixCardProfile({ ...meta(), kind: "character", embeddedRuleCount: ((v:unknown)=>Array.isArray(v)?v.length:0)((data.extensions as any)?.regex_scripts ?? (raw.extensions as any)?.regex_scripts), cardRules: readCardRules({regex_scripts:(data.extensions as any)?.regex_scripts ?? (raw.extensions as any)?.regex_scripts}), charName: name, openings: openings.length ? openings : ["你好。"], profileMode: "freeform",
                     profileText: [str(data.description), str(data.personality), str(data.mes_example), str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
                     worldText: str(data.scenario), extra: [str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
                 }));

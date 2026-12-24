@@ -44,7 +44,7 @@ function rejectsTemperature(raw: string): boolean {
         // Some relays respond with plain-text errors.
     }
     return /\btemperature\b/i.test(message) &&
-        /(?:\b(?:does not|doesn't|do not|cannot|can't) support\b|\b(?:not supported|unsupported|not allowed|not permitted|unknown parameter|unrecognized parameter)\b|\bonly (?:supports? )?(?:the )?default\b|\bmust (?:use|be) (?:the )?default\b|\bcannot be (?:set|specified)|\bmust be omitted\b)/i.test(message);
+        /(?:\bmay only be set to 1\b|\b(?:does not|doesn't|do not|cannot|can't) support\b|\b(?:not supported|unsupported|not allowed|not permitted|unknown parameter|unrecognized parameter)\b|\bonly (?:supports? )?(?:the )?default\b|\bmust (?:use|be) (?:the )?default\b|\bcannot be (?:set|specified)|\bmust be omitted\b)/i.test(message);
 }
 
 export async function fetchWithTemperatureFallback(
@@ -54,7 +54,7 @@ export async function fetchWithTemperatureFallback(
 ): Promise<Response> {
     const response = await send(body);
     if ((response.status !== 400 && response.status !== 422) || signal?.aborted) return response;
-    const retryBody = bodyWithoutTemperature(body);
+    let retryBody = bodyWithoutTemperature(body);
     if (retryBody === undefined) return response;
 
     // Inspect a clone so unrelated error responses remain readable by the caller.
@@ -65,6 +65,13 @@ export async function fetchWithTemperatureFallback(
         return response;
     }
     if (signal?.aborted || !rejectsTemperature(description)) return response;
+    if (/\btemperature\b[\x60'"]?\s+may only be set to 1\b/i.test(description)) {
+        const original = JSON.parse(body);
+        const target = "temperature" in original ? original : original.generationConfig;
+        if (target.temperature === 1) return response;
+        target.temperature = 1;
+        retryBody = JSON.stringify(original);
+    }
     // No generated output has been accepted. Retry exactly once with server defaults.
     void response.body?.cancel().catch(() => {});
     return send(retryBody);

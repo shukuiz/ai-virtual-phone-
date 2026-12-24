@@ -7,7 +7,7 @@ import { loadCharacters } from "@/lib/character-storage";
 import { deleteMemoryEntry, loadMemoryEntries, saveMemoryEntry } from "@/lib/memory-storage";
 import type { MemoryEntry } from "@/lib/memory-types";
 import { qaPartnerBinding, selectQaPartner } from "@/lib/qa-chat-store";
-import { indexExperience, type QaMemoryBinding } from "@/lib/qa-character-memory";
+import { qaResults, indexExperience, type QaMemoryBinding } from "@/lib/qa-character-memory";
 import "./qa-partner.css";
 
 type Partner = ReturnType<typeof loadCharacters>[number];
@@ -45,6 +45,7 @@ export function PartnerPanel({initial,close}:{initial:"pick"|"mem";close:()=>voi
   const [edit,setEdit] = useState<MemoryEntry|null>(null);
   const [busy,setBusy] = useState(false);
   const id = binding.characterId;
+  const result=id && qaResults.get(id);
   useEffect(() => {
     if (!id || initial !== "mem") return;
     let seq = 0;
@@ -79,6 +80,7 @@ export function PartnerPanel({initial,close}:{initial:"pick"|"mem";close:()=>voi
   return createPortal(<div className="qp-panel" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
     <header><button type="button" disabled={busy} aria-label="返回" onClick={close}><ChevronLeft/></button>
       {initial==="pick"?"工作伙伴":"共同经历"}</header>
+    {initial!=="pick" && binding.mode==="shared" && result && <p role="status">{result.label} {result.retry && <button onClick={result.retry}>重试</button>}</p>}
     {error && <p role="alert">{error}</p>}
     {initial==="pick" ? <>
       <small>更换伙伴会保留原有对话，另开新会话。</small>

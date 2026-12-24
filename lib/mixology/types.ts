@@ -185,6 +185,7 @@ export type MixMaterialMeta = {
 /** 角色卡：AI 读的字段全部可选（空字段装配时整段消失），只有名字必填 */
 export type MixCharacterCard = MixMaterialMeta & {
     kind: "character";
+    embeddedRuleCount?: number;
     cardRules?: MixFilterRule[];
     bookExtras?: string[];
     bookExcluded?: string[];
