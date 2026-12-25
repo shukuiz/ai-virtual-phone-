@@ -6885,15 +6885,15 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                         ) : null}
                                     </div>
                                     {/* 思维链触发条（线下模式，Claude app 风格）：优先展示预设格式 <thinking> 解析结果，缺省回退模型 API 原生思考 */}
-                                    {session.showThoughtSummary !== false && (turn.thinkingText || turn.reasoningText) && (
+                                    {session.showThoughtSummary !== false && (turn.thinkingText?.trim() || turn.reasoningText?.trim()) && (
                                         <button
                                             type="button"
                                             className="chat-reasoning-trigger"
-                                            onClick={(e) => { e.stopPropagation(); setReasoningSheetText(turn.thinkingText || turn.reasoningText || null); }}
+                                            onClick={(e) => { e.stopPropagation(); setReasoningSheetText(turn.thinkingText?.trim() || turn.reasoningText?.trim() || null); }}
                                             aria-label="查看思考过程"
                                         >
                                             <Clock size={13} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
-                                            <span className="chat-reasoning-trigger-text">{reasoningPreviewLine(turn.thinkingText || turn.reasoningText || "")}</span>
+                                            <span className="chat-reasoning-trigger-text">{reasoningPreviewLine(turn.thinkingText?.trim() || turn.reasoningText?.trim() || "")}</span>
                                             <ChevronRight size={14} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
                                         </button>
                                     )}
@@ -7128,7 +7128,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         session.collapseBilingualTranslation, userIdentity, userAvatarUrl,
                         groupUserIdentities, character, charAvatarUrl(character), character?.name, stickerReady
                     ] : null} render={() => {
-                    const renderMsg = session.showThoughtSummary === false && msg.reasoningText
+                    const renderMsg = msg.reasoningText && (session.showThoughtSummary === false || !msg.reasoningText.replace(/[\s\u200B-\u200D\uFEFF]/g, ""))
                         ? { ...msg, reasoningText: undefined } : msg;
                     const userThoughtRun = userThoughtRuns.byStart.get(idx);
                     const userThoughtAfterNotice = userThoughtRuns.afterNotice.get(idx);

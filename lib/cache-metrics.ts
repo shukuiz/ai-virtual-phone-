@@ -41,13 +41,20 @@ export function diagnosis(log:DebugInfo,logs:DebugInfo[]) {
         const i=b.findIndex((x,j)=>a[j]?.hash!==x.hash);
         const index=i<0 ? b.length : i;
         const marker=b[index]?.marker || a[index]?.marker || "";
+        const names: Record<string,string> = {
+            personaDescription:"你的资料", charDescription:"角色人设", characterRelations:"角色关系",
+            clockGuide:"时间说明", timeContext:"当前时间", memoryLongTerm:"长期记忆",
+            calendarSchedule:"日程", "shortTermMemory-open":"近期聊天的开头",
+        };
         const label=/history|^user$|^assistant$/i.test(marker) ? "聊天记录" :
             /memory/i.test(marker) ? "记忆" : /timeContext|clockGuide/i.test(marker) ? "时间信息" :
             /calendar/i.test(marker) ? "日程" : "系统提示或角色设定";
         if(index===a.length && b.length>a.length) result="前面的内容没变，只在末尾增加了内容";
         else if(!marker) result="对比范围内的文字没变";
+        else if(Object.prototype.hasOwnProperty.call(names,marker)) result="最先变化的是"+names[marker];
         else if(marker.includes("+")) result="第 "+(index+1)+" 段的多项内容合在一起，无法确定具体哪一项变了";
         else if(/^history\s*\[0\]/i.test(marker)) result="最早发给 AI 的聊天内容变了，可能是旧消息移出了本次请求";
+        else if(label==="系统提示或角色设定" && marker!=="system") result="最先变化的提示是「"+marker.slice(0,48)+"」";
         else result="从第 "+(index+1)+" 段开始不同，涉及"+label;
     }
     return rate+"。"+result+"。";

@@ -29,8 +29,9 @@ export type LlmToolCall = {
     thoughtSignature?: string;
 };
 
+type SystemParts = { systemParts?: { marker: string; size: number }[] };
 export type LlmRequestMessage =
-    | { role: "system"; content: string | LLMContentPart[]; marker?: string }
+    | ({ role: "system"; content: string | LLMContentPart[]; marker?: string } & SystemParts)
     | { role: "user"; content: string | LLMContentPart[]; marker?: string }
     | { role: "assistant"; content: string; marker?: string; reasoning?: string; openRouterReasoningDetails?: unknown[]; toolCalls?: LlmToolCall[] }
     | { role: "tool"; content: string; name: string; toolCallId: string; marker?: string };
@@ -42,6 +43,7 @@ export type LlmRequestPayload = {
     providerKind: LlmProviderKind;
     /** Model sampling compatibility is isolated by the saved API configuration. */
     samplingConfigId?: string;
+    wireMarkers?: (string | undefined)[];
     messagesForLog: { role: string; content: string | LLMContentPart[]; marker?: string }[];
     /** 需要经本站 /api/llm-proxy 服务端转发（OpenCode 网关未开放浏览器 CORS 时置 true） */
     serverProxy?: boolean;
@@ -125,6 +127,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
         return {
             role,
             content: message.content,
+            ...(role === "system" ? { systemParts: (message._debugMeta as SystemParts)?.systemParts } : {}),
             marker: message._debugMeta?.marker,
         } as LlmRequestMessage;
     });
@@ -211,6 +214,25 @@ function ensureProviderHasUserMessage(messages: LlmRequestMessage[]): LlmRequest
  * system / systemInstruction；插在历史中间的 system（@Depth 注入、系统指令等）
  * 原位转为 user 角色，保留位置语义，避免被整体挪到最前面。
  */
+// Recover boundaries only if the merged text still matches the assembler layout.
+function systemSections(message: LlmRequestMessage) {
+    if (message.role !== "system" || typeof message.content !== "string") return [];
+    const text = message.content;
+    const fallback = [{ marker: message.marker, content: text }];
+    if (!message.systemParts?.length) return fallback;
+    let offset = 0;
+    const parts = [];
+    for (const {marker, size} of message.systemParts) {
+        if (parts.length) {
+            if (text.slice(offset, offset + 2) !== "\n\n") return fallback;
+            offset += 2;
+        }
+        parts.push({marker, content: text.slice(offset, offset + size)});
+        offset += size;
+    }
+    return offset === text.length ? parts : fallback;
+}
+
 function splitLeadingSystemMessages(messages: LlmRequestMessage[]): { systemText: string; rest: LlmRequestMessage[] } {
     let leading = 0;
     while (leading < messages.length && messages[leading].role === "system") leading += 1;
@@ -402,6 +424,9 @@ export function debugMessagesFromRequest(request: LlmRequestPayload): LlmDebugMe
     const body = request.body;
     if (request.providerKind === "anthropic") {
         const messages: LlmDebugMessage[] = [];
+        if (Array.isArray(body.system)) {
+            for (const block of body.system) messages.push({role:"system", content:debugTextFromUnknownContent([block])});
+        }
         if (typeof body.system === "string" && body.system.trim()) {
             messages.push({ role: "system", content: body.system });
         }
@@ -436,7 +461,7 @@ export function debugMessagesFromRequest(request: LlmRequestPayload): LlmDebugMe
         return {
             role: String(item.role ?? ""),
             content: debugOpenAIMessageContent(item),
-            marker: request.messagesForLog[index]?.marker,
+            marker: request.wireMarkers ? request.wireMarkers[index] : request.messagesForLog[index]?.marker,
         };
     });
 }
@@ -553,7 +578,8 @@ function buildOpenAICompatibleRequest(
         body,
         providerKind: "openai-compatible",
         samplingConfigId: config.id,
-        messagesForLog: messages.map(messageForLog),
+        wireMarkers: messages.map(message => message.marker),
+        messagesForLog: messages.flatMap(sectionLogs),
     };
 }
 
@@ -603,7 +629,19 @@ function buildAnthropicRequest(
     }
     if (system) {
         const cache = cacheOptions();
-        const dynamic = system.search(/时间背景（仅在话题相关时参考）：|<(?:memoryLongTerm|memory_long_term|calendarSchedule|calendar_schedule)>/i);
+        let dynamic = system.search(/时间背景（仅在话题相关时参考）：|<(?:memoryLongTerm|memory_long_term|calendarSchedule|calendar_schedule)>/i);
+        let offset = 0;
+        for (const message of messages) {
+            if (message.role !== "system" || typeof message.content !== "string") break;
+            if (!message.content) continue;
+            for (const part of systemSections(message)) {
+                if (/^(timeContext|memoryLongTerm|calendarSchedule|shortTermMemory-open)$/i.test(part.marker ?? "")) {
+                    const boundary = Math.max(0, offset - 2);
+                    dynamic = dynamic < 0 ? boundary : Math.min(dynamic, boundary);
+                }
+                offset += part.content.length + 2;
+            }
+        }
         const stable = dynamic < 0 ? system : system.slice(0, dynamic);
         // Avoid caching tiny prompts and keep relay compatibility.
         body.system = cache.enabled && cache.stable && isNativeAnthropicApi(config) && stable.length >= 4096
@@ -624,7 +662,7 @@ function buildAnthropicRequest(
         body,
         providerKind: "anthropic",
         samplingConfigId: config.id,
-        messagesForLog: messages.map(messageForLog),
+        messagesForLog: messages.flatMap(sectionLogs),
     };
 }
 
@@ -714,7 +752,7 @@ function buildGeminiRequest(
         body,
         providerKind: "gemini",
         samplingConfigId: config.id,
-        messagesForLog: messages.map(messageForLog),
+        messagesForLog: messages.flatMap(sectionLogs),
     };
 }
 
@@ -987,6 +1025,14 @@ function parseStrictArgs(value: string): Record<string, unknown> {
 function objectArgs(value: unknown): Record<string, unknown> {
     if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
     throw new Error("工具参数必须是 JSON object。");
+}
+
+function sectionLogs(message: LlmRequestMessage): LlmRequestPayload["messagesForLog"] {
+    const parts = systemSections(message);
+    if (parts.length < 2) return [messageForLog(message)];
+    const summary = message.marker?.match(/ \| summary-window:\d+/)?.[0];
+    if (summary) parts[0].marker = (parts[0].marker ?? "") + summary;
+    return parts.map(part => ({role: "system", ...part}));
 }
 
 function messageForLog(message: LlmRequestMessage): { role: string; content: string | LLMContentPart[]; marker?: string } {

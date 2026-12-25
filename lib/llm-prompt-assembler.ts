@@ -291,6 +291,10 @@ function pushNativeToolHistoryBlock(params: {
     return true;
 }
 
+function systemParts(meta: unknown): { marker: string; size: number }[] {
+    return (meta as { systemParts?: { marker: string; size: number }[] })?.systemParts ?? [];
+}
+
 function mergeMarkerText(base?: string, next?: string): string | undefined {
     const parts = [base, next]
         .flatMap(value => (value ? value.split(" + ") : []))
@@ -1297,12 +1301,13 @@ function assemblePromptPayloadCore(input: AssemblerInput): LLMMessage[] {
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
+                _debugMeta: { ...(b.role === "system" ? { systemParts: [{ marker: b.marker, size: processedText.length }] } : {}), marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
             });
         } else if (canMerge && typeof finalPayload[finalPayload.length - 1].content === "string") {
             (finalPayload[finalPayload.length - 1].content as string) += "\n\n" + processedText;
             finalPayload[finalPayload.length - 1]._debugMeta = {
                 ...finalPayload[finalPayload.length - 1]._debugMeta,
+                ...(b.role === "system" ? { systemParts: [...systemParts(finalPayload[finalPayload.length - 1]._debugMeta), { marker: b.marker, size: processedText.length }] } : {}),
                 marker: mergeMarkerText(finalPayload[finalPayload.length - 1]._debugMeta?.marker, b.marker),
             };
         } else {
@@ -1314,7 +1319,7 @@ function assemblePromptPayloadCore(input: AssemblerInput): LLMMessage[] {
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
+                _debugMeta: { ...(b.role === "system" ? { systemParts: [{ marker: b.marker, size: processedText.length }] } : {}), marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
             });
         }
     });
@@ -1337,6 +1342,7 @@ function assemblePromptPayloadCore(input: AssemblerInput): LLMMessage[] {
             prev.content = prev.content + "\n\n" + cur.content;
             prev._debugMeta = {
                 ...prev._debugMeta,
+                ...(prev.role === "system" ? { systemParts: [...systemParts(prev._debugMeta), ...systemParts(cur._debugMeta)] } : {}),
                 marker: mergeMarkerText(prev._debugMeta?.marker, cur._debugMeta?.marker),
             };
             finalPayload.splice(i, 1);
@@ -2528,12 +2534,13 @@ function assembleGroupPromptPayloadCore(input: GroupAssemblerInput): LLMMessage[
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
+                _debugMeta: { ...(b.role === "system" ? { systemParts: [{ marker: b.marker, size: processedText.length }] } : {}), marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
             });
         } else if (canMerge && typeof finalPayload[finalPayload.length - 1].content === "string") {
             (finalPayload[finalPayload.length - 1].content as string) += "\n\n" + processedText;
             finalPayload[finalPayload.length - 1]._debugMeta = {
                 ...finalPayload[finalPayload.length - 1]._debugMeta,
+                ...(b.role === "system" ? { systemParts: [...systemParts(finalPayload[finalPayload.length - 1]._debugMeta), { marker: b.marker, size: processedText.length }] } : {}),
                 marker: mergeMarkerText(finalPayload[finalPayload.length - 1]._debugMeta?.marker, b.marker),
             };
         } else {
@@ -2545,7 +2552,7 @@ function assembleGroupPromptPayloadCore(input: GroupAssemblerInput): LLMMessage[
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
+                _debugMeta: { ...(b.role === "system" ? { systemParts: [{ marker: b.marker, size: processedText.length }] } : {}), marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory, _standalone: b.standalone },
             });
         }
     });
@@ -2566,6 +2573,7 @@ function assembleGroupPromptPayloadCore(input: GroupAssemblerInput): LLMMessage[
             prev.content = prev.content + "\n\n" + cur.content;
             prev._debugMeta = {
                 ...prev._debugMeta,
+                ...(prev.role === "system" ? { systemParts: [...systemParts(prev._debugMeta), ...systemParts(cur._debugMeta)] } : {}),
                 marker: mergeMarkerText(prev._debugMeta?.marker, cur._debugMeta?.marker),
             };
             finalPayload.splice(i, 1);

@@ -52,6 +52,19 @@ async function test() {
     assert.equal(adapter.parseProviderStreamDelta("anthropic",{type:"content_block_delta",
         delta:{type:"thinking_delta",thinking:"summary"}}).reasoning,"summary");
     assert.equal(body.system[0].cache_control.type,"ephemeral");
+    const merged = adapter.toLlmRequestMessages([{role:"system",content:"a".repeat(4096)+"\n\nnow",
+        _debugMeta:{systemParts:[{marker:"charDescription",size:4096},{marker:"timeContext",size:3}]}},messages[1]]);
+    const split = adapter.buildProviderRequest(native,null,merged);
+    assert.equal(split.body.system[0].text,"a".repeat(4096));
+    assert.equal(split.body.system.map(p=>p.text).join(""),merged[0].content);
+    assert.equal(split.messagesForLog[1].marker,"timeContext");
+    assert.ok(!JSON.stringify(split.body).includes("systemParts"));
+    assert.equal(adapter.debugMessagesFromRequest(split)[0].content,"a".repeat(4096));
+    merged[0].marker = "combined | summary-window:36";
+    merged[1].marker = "History [0]";
+    const compat = adapter.buildProviderRequest(original,null,merged);
+    assert.match(compat.messagesForLog[0].marker,/summary-window:36/);
+    assert.equal(adapter.debugMessagesFromRequest(compat).at(-1).marker,"History [0]");
     prefs.stable=false;
     assert.equal(adapter.buildProviderRequest(native,null,messages).body.system,messages[0].content);
     const events=[

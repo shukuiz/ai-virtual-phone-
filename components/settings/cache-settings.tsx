@@ -52,6 +52,7 @@ export function CacheSettings(){
             {logs.slice(0,30).map(l=><details className="py-3 border-b break-words" key={l.id}>
               <summary>{new Date(l.timestamp).toLocaleString()} · {l.characterName || l.source || "请求"}</summary>
               <p>{l.model}</p><p>{diagnosis(l,logs)}</p>
+              <p>{l.reasoning?.replace(/[\s\u200B-\u200D\uFEFF]/g,"") ? "已记录思考摘要" : "这条记录没有可显示的思考摘要，无法判断模型是否思考。"}</p>
               {l.cacheTrace?.some(t=>t.marker?.includes("summary-window:")) && <p>本次已带上总结，少发了 {l.cacheTrace.map(t=>t.marker?.match(/summary-window:(\d+)/)?.[1]).find(Boolean)} 条旧消息。</p>}
               <small>输入 {l.usage?.prompt_tokens??"未知"} · 读取 {l.usage?.cached_tokens??"未知"} · 写入 {l.usage?.cache_write_tokens??"未知"}</small>
             </details>)}
