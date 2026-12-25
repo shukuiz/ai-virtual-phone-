@@ -1,3 +1,4 @@
+import { readChatResponse } from "./sse-json";
 // lib/api-helpers.ts
 // Unified API helpers — single source of truth for provider URL resolution,
 // request headers, and response parsing. All LLM-calling modules should use these.
@@ -218,7 +219,7 @@ export async function simpleLLMCall(
             return { content: null, error: `API 错误 ${res.status}: ${errText.slice(0, 200)}` };
         }
 
-        const data = await res.json();
+        const data = await readChatResponse(res, request.providerKind);
 
         // Extract content — try multiple response formats for maximum compatibility
         const content = extractLLMContent(data, config.provider);

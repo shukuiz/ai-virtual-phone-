@@ -870,19 +870,17 @@ function parseGeminiResponse(data: unknown): LlmParsedResponse {
 }
 
 function parseOpenAICompatibleStreamDelta(data: unknown): LlmStreamDelta {
-    const d = data as {
-        choices?: Array<{
-            delta?: {
-                content?: string;
-                reasoning_content?: string;
-                reasoning?: string;
-                thinking?: string;
-                tool_calls?: unknown[];
-            };
-            text?: string;
-        }>;
+    type Part = {
+        content?: string;
+        reasoning_content?: string;
+        reasoning?: string;
+        thinking?: string;
+        tool_calls?: unknown[];
     };
-    const delta = d.choices?.[0]?.delta;
+    const d = data as { choices?: Array<{ delta?: Part; message?: Part; text?: string }> };
+    // Some relays send a complete message even when stream=true.
+    const choice = d.choices?.[0];
+    const delta = choice?.delta ?? choice?.message;
     const toolCallDeltas = Array.isArray(delta?.tool_calls)
         ? delta.tool_calls.map((value, fallbackIndex) => {
             const item = value as { index?: number; id?: string; function?: { name?: string; arguments?: string } };

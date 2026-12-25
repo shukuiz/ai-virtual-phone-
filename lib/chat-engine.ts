@@ -1,6 +1,6 @@
 // lib/chat-engine.ts
 
-import { createSseJsonParser } from "./sse-json";
+import { createSseJsonParser, readChatResponse } from "./sse-json";
 import { maybeAppendShortcutCapability } from "./offline-shortcut-capability";
 import { loadCharacters } from "./character-storage";
 import { buildScreenEffectPromptHint } from "./chat-screen-effects";
@@ -1057,7 +1057,7 @@ export async function sendLLMRequest(
             throw new ChatEngineError(`API Error ${response.status}: ${errorText}`);
         }
 
-        const data = await response.json();
+        const data = await readChatResponse(response, request.providerKind);
         const parsed = parseProviderResponse(request.providerKind, data);
         let rawOutput = parsed.content || "";
 
@@ -1389,7 +1389,7 @@ export async function sendLLMToolRequest(
             throw new ChatEngineError(`API Tool Error ${response.status}: ${errorText}`);
         }
 
-        const data = await response.json();
+        const data = await readChatResponse(response, request.providerKind);
         const parsed = parseProviderResponse(request.providerKind, data);
         let rawOutput = parsed.content || "";
         if (options?.includeReasoning && parsed.reasoning) {

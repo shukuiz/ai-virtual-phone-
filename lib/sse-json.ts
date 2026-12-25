@@ -14,7 +14,7 @@ export type SseJsonParser = {
     flush: () => unknown[];
 };
 
-export function createSseJsonParser(): SseJsonParser {
+export function createSseJsonParser(strict = false): SseJsonParser {
     let carry = "";
 
     const tryParse = (text: string): { ok: true; value: unknown } | { ok: false } => {
@@ -27,6 +27,7 @@ export function createSseJsonParser(): SseJsonParser {
 
     const consumeRecord = (record: string, out: unknown[]): void => {
         if (!record || record === "[DONE]") {
+            if (strict && carry && record === "[DONE]") throw new Error("流式回复数据不完整。");
             if (record === "[DONE]") carry = "";
             return;
         }
@@ -39,11 +40,13 @@ export function createSseJsonParser(): SseJsonParser {
             }
             const alone = tryParse(record);
             if (alone.ok) {
+                if (strict) throw new Error("流式回复数据损坏。");
                 // 新片段自身完整：旧暂存是拼不回去的垃圾，丢弃止损
                 carry = "";
                 out.push(alone.value);
                 return;
             }
+            if (strict && carry.length + record.length > MAX_CARRY_CHARS) throw new Error("流式片段过长。");
             carry = carry.length + record.length > MAX_CARRY_CHARS ? "" : carry + record;
             return;
         }
@@ -52,6 +55,7 @@ export function createSseJsonParser(): SseJsonParser {
             out.push(alone.value);
             return;
         }
+        if (strict && record.length > MAX_CARRY_CHARS) throw new Error("流式片段过长。");
         carry = record.length > MAX_CARRY_CHARS ? "" : record;
     };
 
@@ -78,8 +82,74 @@ export function createSseJsonParser(): SseJsonParser {
         flush(): unknown[] {
             if (!carry) return [];
             const last = tryParse(carry);
+            if (strict && !last.ok) throw new Error("流式回复数据不完整。");
             carry = "";
             return last.ok ? [last.value] : [];
         },
     };
+}
+
+// Some OpenAI-compatible relays ignore stream=false and even mislabel the
+// content type. Consume the original response exactly once, never retry a POST.
+type ChatFragment = {
+    content?: string | { text?: string }[];
+    reasoning_content?: string;
+    reasoning?: string;
+    thinking?: string;
+    tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
+};
+type ChatFrame = {
+    error?: unknown;
+    usage?: Record<string, unknown>;
+    choices?: { index?: number; delta?: ChatFragment; message?: ChatFragment; text?: string; finish_reason?: string }[];
+};
+
+export async function readChatResponse(response: Response, kind: string): Promise<Record<string, unknown>> {
+    const body = (await response.text()).trim();
+    if (!body) throw new Error("接口返回了空内容，请先检查用量再重试。");
+    if (body.startsWith("<")) throw new Error("接口返回了网页，请检查 API 地址或中转站状态。");
+    if (kind !== "openai-compatible" || !/^(?:data:|event:|id:|retry:|:)/m.test(body)) {
+        try {
+            const json = JSON.parse(body);
+            if (json && typeof json === "object") return json;
+        } catch { /* Never echo private response contents in diagnostics. */ }
+        throw new Error("接口返回的 JSON 不完整或格式异常，请检查中转站。");
+    }
+
+    const parser = createSseJsonParser(true);
+    const tools = new Map<number, { id: string; type: string; function: { name: string; arguments: string } }>();
+    let content = "", reasoning = "", finish: string | undefined;
+    let usage: Record<string, unknown> | undefined;
+    let done = false;
+    function append(frame: ChatFrame) {
+        if (frame?.error) throw new Error("中转站在流式回复中返回了错误。");
+        if (frame?.usage) usage = { ...usage, ...frame.usage };
+        const choice = frame?.choices?.find(c => !c.index);
+        if (!choice) return;
+        finish = choice.finish_reason || finish;
+        const part = choice.delta ?? choice.message;
+        const text = part?.content ?? choice.text ?? "";
+        content += Array.isArray(text) ? text.map(p => p.text ?? "").join("") : text;
+        reasoning += part?.reasoning_content ?? part?.reasoning ?? part?.thinking ?? "";
+        part?.tool_calls?.forEach((call, position) => {
+            const index = call.index ?? position;
+            const tool = tools.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
+            if (call.id) tool.id = call.id;
+            tool.function.name += call.function?.name ?? "";
+            tool.function.arguments += call.function?.arguments ?? "";
+            tools.set(index, tool);
+        });
+    }
+    for (const event of body.replace(/\r\n?/g, "\n").split("\n\n")) {
+        for (const frame of parser.pushEvent(event)) append(frame as ChatFrame);
+        if (/^data:\s*\[DONE\]\s*$/m.test(event)) { done = true; break; }
+    }
+    for (const frame of parser.flush()) append(frame as ChatFrame);
+    if (!content && !reasoning && !tools.size) throw new Error("流式回复中没有可读取的消息或工具调用。");
+    const calls = [...tools].sort(([a], [b]) => a - b).map(([, tool]) => tool);
+    if (calls.length && ((!done && !finish) || finish === "length" || calls.some(t => !t.function.name))) {
+        throw new Error("工具调用未完整接收，已停止执行。");
+    }
+    const message = { role: "assistant", content, reasoning_content: reasoning, tool_calls: calls };
+    return { choices: [{ index: 0, message, finish_reason: finish }], usage };
 }
