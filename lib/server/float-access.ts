@@ -12,7 +12,7 @@ export async function digest(value:string) {
 // plain Postgres (Neon HTTP SQL API) instead of Supabase PostgREST. Only the
 // float_invites paths used by material-access are translated.
 async function neonQuery(query:string, params:unknown[] = []) {
-  const url = (process.env.FLOAT_DATABASE_URL || "").trim();
+  const url = (process.env.DATABASE_URL || process.env.FLOAT_DATABASE_URL || "").trim();
   const host = new URL(url).host.replace("-pooler", "");
   const response = await fetch(`https://${host}/sql`, {
     method: "POST",
@@ -68,7 +68,7 @@ async function neonDatabase<T>(path:string, init?:RequestInit): Promise<T> {
 }
 
 export async function database<T>(path:string, init?:RequestInit) {
-  if (process.env.FLOAT_DATABASE_URL) return neonDatabase<T>(path, init);
+  if (process.env.DATABASE_URL || process.env.FLOAT_DATABASE_URL) return neonDatabase<T>(path, init);
   const result = await supabaseRestFetch<T>(path,init);
   if (!result.ok) throw new Error("授权服务未就绪，请检查数据库配置。");
   return result.data;
