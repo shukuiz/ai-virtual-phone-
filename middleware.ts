@@ -1,3 +1,4 @@
+import { access } from "./lib/server/float-access";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
@@ -6,7 +7,7 @@ import { verifyAccountGateCookieValue } from "./lib/account-gate-cookie";
 import { isSelfHostedModeEnabled } from "./lib/self-hosting";
 
 const PUBLIC_ROUTE_PREFIXES = [
-  "/verify",
+  "/verify/",
   "/api/auth/",
   "/api/verify/",
   // iPhone Shortcuts does not share the PWA's login cookies. These handlers
@@ -58,36 +59,24 @@ function rewriteToHome(request: NextRequest): NextResponse {
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (isSelfHostedModeEnabled()) {
-    return NextResponse.next();
+  if (pathname === "/" || pathname === "/api/material-access" ||
+      isPublicRoute(pathname) || (!isApiRoute(pathname) && isStaticRoute(pathname))) return NextResponse.next();
+  const denied = () => isApiRoute(pathname)
+    ? NextResponse.json({ok:false,error:"请先激活全站邀请码。"},{status:403,headers:{"Cache-Control":"no-store"}})
+    : rewriteToHome(request);
+  if (!isSelfHostedModeEnabled()) {
+    const session = request.cookies.get(ACCOUNT_SESSION_COOKIE)?.value ?? "";
+    const gate = request.cookies.get(ACCOUNT_GATE_COOKIE)?.value ?? "";
+    if (!await verifyAccountGateCookieValue(gate,session)) return denied();
   }
-
-  if (isStaticRoute(pathname) || isPublicRoute(pathname)) {
-    return NextResponse.next();
-  }
-
-  const sessionToken = request.cookies.get(ACCOUNT_SESSION_COOKIE)?.value ?? "";
-  const gateCookie = request.cookies.get(ACCOUNT_GATE_COOKIE)?.value ?? "";
-  const hasValidGate = await verifyAccountGateCookieValue(gateCookie, sessionToken);
-
-  if (hasValidGate) return NextResponse.next();
-
-  if (isApiRoute(pathname)) {
-    return NextResponse.json(
-      { ok: false, error: "请先登录账号。" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
-
-  // Existing logged-in browsers may only have the original account session
-  // cookie until /api/auth/me refreshes the signed gate cookie.
-  if (sessionToken || pathname === "/") return NextResponse.next();
-
-  return rewriteToHome(request);
+  try {
+    return (await access(request))?.site ? NextResponse.next() : denied();
+  } catch { return denied(); }
 }
 
 export const config = {
   matcher: [
+    "/api/:path*",
     "/((?!_next/static|_next/image|.*\\.(?:avif|bin|css|gif|glb|gltf|hdr|ico|jpeg|jpg|js|json|map|mjs|mp3|ogg|otf|png|svg|ttf|txt|wasm|wav|webmanifest|webp|woff|woff2)$).*)",
   ],
 };

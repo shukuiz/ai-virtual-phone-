@@ -14,6 +14,7 @@ import { WorldBookManager } from "./settings/worldbook-manager";
 import { RegexManager } from "./settings/regex-manager";
 import { DataManagement } from "./settings/data-management";
 import { UserIdentitySettings } from "./settings/user-identity";
+import { InviteSettings } from "./float-invites";
 import { AboutDeclaration } from "./settings/about-declaration";
 import { Credits } from "./settings/credits";
 import { UpdateHistory } from "./update-announcement";
@@ -480,6 +481,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                 </span>
                             </div>
                         </div>
+                        <InviteSettings />
                         {isAdmin ? (
                             <div className="settings-moderation-section">
                                 <h3 className="settings-menu-section-title">Moderation</h3>
@@ -488,7 +490,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                         <GlassIcon name="moderation" />
                                     </span>
                                     <div className="card-featured-body">
-                                        <div className="card-featured-label">管理中心</div>
+                                        <div className="card-featured-label">内容管理中心</div>
                                         <div className="card-featured-desc">举报队列、应用审核与用户封禁</div>
                                     </div>
                                     <ChevronRight size={18} className="settings-account-chevron" />

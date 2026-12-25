@@ -3,18 +3,14 @@ import { NextResponse } from "next/server";
 import {
   ACCOUNT_SESSION_COOKIE,
   ACCOUNT_SESSION_MAX_AGE_SECONDS,
-  ACTIVATION_RPC_MISSING,
   cleanAccountText,
   createSession,
-  createUser,
   findUserByUsername,
   isValidUsername,
-  markActivationCodeUsed,
   normalizeUsername,
   registerAccountWithCode,
   toPublicAccount,
   touchUserLogin,
-  validateActivationCode,
   verifyPassword,
 } from "@/lib/server/account-auth";
 import { ACCOUNT_GATE_COOKIE } from "@/lib/account-cookie-constants";
@@ -82,21 +78,8 @@ export async function POST(request: Request) {
         user = await registerAccountWithCode({ username, password, displayName, activationCode });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (message !== ACTIVATION_RPC_MISSING) {
-          // 无效激活码也计入失败:防止拿注册接口枚举激活码
-          recordLoginFailure(clientIp);
-          return NextResponse.json({ ok: false, error: message }, { status: 400 });
-        }
-        // RPC not installed yet (account-supabase.sql not run): fall back to the
-        // legacy non-atomic flow so registration keeps working.
-        try {
-          await validateActivationCode(activationCode);
-        } catch (legacyErr) {
-          recordLoginFailure(clientIp);
-          throw legacyErr;
-        }
-        user = await createUser({ username, password, displayName });
-        await markActivationCodeUsed(activationCode, cleanAccountText(user.id, 120));
+        recordLoginFailure(clientIp);
+        return NextResponse.json({ ok:false, error:message }, {status:400});
       }
     }
 
