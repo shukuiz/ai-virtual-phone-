@@ -8,7 +8,7 @@ import { CloudBackupScheduler } from "@/components/cloud-backup-scheduler";
 import { RealityBridgeScheduler } from "@/components/reality-bridge-scheduler";
 import { MediaMaintenanceScheduler } from "@/components/media-maintenance-scheduler";
 import { DesktopShell } from "./desktop-shell";
-import { OfflinePushRevampAnnouncement } from "./offline-push-revamp-announcement";
+import { UpdateAnnouncementGate } from "./update-announcement";
 import { SplashAnimation } from "./splash-animation";
 import { SplashBootStage } from "./splash/splash-boot-stage";
 import { MusicProvider } from "@/lib/music-context";
@@ -360,7 +360,7 @@ export function MainApp() {
               initialThemeProfile={preparedDesktopTheme?.profile}
               initialThemeAssets={preparedDesktopTheme?.assets}
             />
-            <OfflinePushRevampAnnouncement />
+            <UpdateAnnouncementGate />
             <CloudBackupScheduler />
             <RealityBridgeScheduler />
             <MediaMaintenanceScheduler />
