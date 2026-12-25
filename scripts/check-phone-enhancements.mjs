@@ -21,8 +21,9 @@ const mats = parseMixMaterialsFromJson(JSON.stringify({ spec: "chara_card_v2", d
   name: "Test", first_mes: "hello", alternate_greetings: ["hi"], description: "persona", character_book: {
     entries: [{ keys: ["hello"], content: "lore" }, { content: "disabled", enabled: false }]
   }
-} }));
-assert.equal(mats.length, 2);
+} }), true);
+assert.equal(mats.length, 3);
+assert.equal(mats[2].book.enabled, false);
 assert.equal(mats[0].kind, "character");
 assert.deepEqual(mats[0].openings, ["hello", "hi"]);
 assert.deepEqual(mats[1].defaultWhen.words, ["hello"]);
@@ -39,7 +40,7 @@ vm.runInNewContext(helper.script, {self});
 const processed = await self.onRawReply({store:{},turnCount:1,charName:"A",userName:"B",raw:"original"});
 assert.equal(processed.raw, "changed");
 assert.equal(JSON.parse(processed.store.tavernVariables).seen, true);
-assert.throws(() => parseMixMaterialsFromJson('{"script":"TavernHelper.getVariables()"}'), /酒馆专用接口/);
+assert.throws(() => parseMixMaterialsFromJson('{"script":"TavernHelper.getVariables()"}'), /不支持的接口/);
 assert.equal(extractUsage({ usage: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 75 } } }).cached_tokens, 75);
 assert.equal(extractUsage({ message: { usage: { cache_read_input_tokens: 123 } } }).cached_tokens, 123);
 assert.equal(extractUsage({ usageMetadata: { cachedContentTokenCount: 42 } }).cached_tokens, 42);

@@ -268,3 +268,15 @@ npm run check:push # 校验个人云部署包
 ## 备注
 
 `NEXT_PUBLIC_*` 变量会打包进浏览器代码、完全公开。不要把 Supabase `service_role`、后台管理密钥、第三方 API 私钥写进任何 `NEXT_PUBLIC_*` 变量。
+
+### Float 特别鸣谢
+
+感谢 [原作](https://github.com/xiaolongbao0709/ai-virtual-phone) 与 [上游更新](https://github.com/Siyuan-Deng/ai-virtual-phone)。
+世界树分支、记忆隔离及小卷分段编辑和 AI 粘贴参考了 [fallen0930 的 dev 分支](https://github.com/fallen0930/ai-virtual-phone/tree/dev)。
+颜文字来自 [kaomoji-data](https://github.com/kaomojikan/kaomoji-data)（MIT），PDF 预览使用 [PDF.js](https://github.com/mozilla/pdf.js)（Apache-2.0）。其他许可、字体和插画署名见 [NOTICE](NOTICE)。
+
+### 部署者权限配置
+
+在设置 → 关于与声明 → 查看授权 ID 获取自己的 id。只提供 id，切勿发送 Cookie。账号模式沿用 app_users.role 的 admin 身份。单机模式在服务器 FLOAT_ADMIN_DEVICES 中填写自己的 device_ 开头的 id。两种模式都用 FLOAT_MATERIAL_MEMBERS 指定受邀账号或浏览器 id，多个值用英文逗号分隔。核实每位申请人，更新环境变量后重新部署，删除对应值即可撤销。请勿使用 NEXT_PUBLIC_ 前缀。单机模式依赖浏览器 Cookie，换设备、清除数据或过期后需要重新授权。iOS 主屏应用与 Safari 可能使用不同存储，请在实际使用的环境获取 id。
+
+权限只控制本部署的应用内操作，不限制自行修改公开源码。管理员确认记录按浏览器和身份存放，清除本地数据后需要再次确认。受邀用户每次确认。服务不可用时仅保留普通格式导入。

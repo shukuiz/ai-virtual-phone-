@@ -51,3 +51,11 @@ Bundled artwork:
   （玻璃图标来自 Nucleo，按其授权中"开源项目 ≤100 个图标并附版权声明"的条款使用，
   颜色按本应用配色做了调整；这些文件不随本项目 AGPL 授权，禁止单独提取或作为
   图标库再分发。）
+
+Float acknowledgements
+- Original project: https://github.com/xiaolongbao0709/ai-virtual-phone
+- Upstream updates: https://github.com/Siyuan-Deng/ai-virtual-phone
+- Reference for story branches, memory isolation and segment editing / AI paste:
+  https://github.com/fallen0930/ai-virtual-phone/tree/dev
+- Kaomoji: https://github.com/kaomojikan/kaomoji-data (MIT, data/kaomoji-LICENSE.txt)
+- PDF preview: https://github.com/mozilla/pdf.js (Apache-2.0)

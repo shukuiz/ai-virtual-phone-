@@ -26,7 +26,7 @@ const FILE_VERSION = 1;
 
 /** PNG 卡的文本块关键字——自有格式，故意与酒馆卡（chara/ccv3）不同 */
 const PNG_KEYWORD = "float-mixology-card";
-/** 第三方角色卡格式的关键字（SillyTavern V2/V3 等），一律拒收 */
+/** 第三方角色卡格式的关键字（SillyTavern V2/V3 等），需授权 */
 const THIRD_PARTY_PNG_KEYWORDS = ["chara", "ccv3"];
 
 type MixTransferFile = {
@@ -44,7 +44,7 @@ function safeFileName(name: string): string {
 
 // ── PNG 卡：自有格式的图内嵌数据 ──────────────────────
 // 数据以 base64 JSON 写进 PNG 的 tEXt 块（关键字 float-mixology-card），
-// 图即是卡。解析时若发现酒馆系关键字（chara/ccv3）直接报错拒收。
+// 图即是卡。解析时若发现酒馆系关键字（chara/ccv3）需检查权限。
 
 const PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10];
 
@@ -130,8 +130,10 @@ function insertPngTextChunk(u8: Uint8Array, keyword: string, text: string): Uint
     return out;
 }
 
-/** 从 PNG 卡解析材料；酒馆卡等第三方格式一律报错 */
-export function parseMixMaterialsFromPng(buffer: ArrayBuffer): MixMaterial[] {
+/** 从 PNG 卡解析材料；酒馆卡等第三方格式需确认授权 */
+class CardAccessRequired extends Error { constructor() { super("文件里没有能认出来的材料。"); } }
+
+export function parseMixMaterialsFromPng(buffer: ArrayBuffer, approved = false): MixMaterial[] {
     const u8 = new Uint8Array(buffer);
     if (!isPng(u8)) throw new Error("这不是一个有效的 PNG 文件。");
     const chunks = readPngTextChunks(u8);
@@ -143,13 +145,14 @@ export function parseMixMaterialsFromPng(buffer: ArrayBuffer): MixMaterial[] {
         } catch {
             throw new Error("这张卡的数据已损坏，请重新导出一张。");
         }
-        return parseMixMaterialsFromJson(json);
+        return parseMixMaterialsFromJson(json, approved);
     }
     for (const keyword of [...THIRD_PARTY_PNG_KEYWORDS].reverse()) {
         const payload = chunks.get(keyword);
         if (payload) {
+            if (!approved) throw new CardAccessRequired();
             const json = new TextDecoder().decode(Uint8Array.from(atob(payload.trim()), char => char.charCodeAt(0)));
-            return parseMixMaterialsFromJson(json);
+            return parseMixMaterialsFromJson(json, approved);
         }
     }
     throw new Error("这张 PNG 里没有特调卡数据。");
@@ -275,7 +278,7 @@ function repairJsonText(text: string): string | null {
  * 兼容三种写法：本工具导出的带壳文件、裸材料对象、以及一次多件的数组。
  * 导入一律换新 id，避免覆盖酒柜里的同名旧件。
  */
-export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
+export function parseMixMaterialsFromJson(text: string, approved = false): MixMaterial[] {
     let parsed: unknown;
     try {
         parsed = JSON.parse(text);
@@ -352,9 +355,10 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
             const raw = candidate as Record<string, unknown>;
             const data = (raw.data && typeof raw.data === "object" ? raw.data : raw) as Record<string, unknown>;
             const str = (v: unknown) => typeof v === "string" ? v.trim() : "";
-            const name = str(data.name) || "导入的酒馆材料";
+            const name = str(data.name) || "导入的材料";
             const meta = () => ({ id: createMixId("mixmat"), name, createdAt: now, updatedAt: now });
             if (/^chara_card/i.test(str(raw.spec)) || "first_mes" in data) {
+                if (!approved) throw new CardAccessRequired();
                 const openings = [str(data.first_mes), ...(Array.isArray(data.alternate_greetings) ? data.alternate_greetings.map(str) : [])].filter(Boolean);
                 materials.push(normalizeMixCardProfile({ ...meta(), kind: "character", embeddedRuleCount: ((v:unknown)=>Array.isArray(v)?v.length:0)((data.extensions as any)?.regex_scripts ?? (raw.extensions as any)?.regex_scripts), cardRules: readCardRules({regex_scripts:(data.extensions as any)?.regex_scripts ?? (raw.extensions as any)?.regex_scripts}), charName: name, openings: openings.length ? openings : ["你好。"], profileMode: "freeform",
                     profileText: [str(data.description), str(data.personality), str(data.mes_example), str(data.system_prompt), str(data.post_history_instructions)].filter(Boolean).join("\n\n"),
@@ -376,7 +380,7 @@ export function parseMixMaterialsFromJson(text: string): MixMaterial[] {
                     materials.push({ ...meta(), name: str(raw.name) || str(raw.scriptName) || "导入脚本", kind: "mechanism", script, trusted: false });
                 } else {
                     const adapted = adaptTavernScript(script);
-                    if (!adapted) throw new Error("此脚本依赖酒馆专用接口，需要转换成特调机括钩子后才能运行。");
+                    if (!adapted) throw new Error("此脚本依赖不支持的接口，需要转换成特调机括钩子后才能运行。");
                     materials.push({ ...meta(), name: str(raw.name) || str(raw.scriptName) || "导入脚本", kind: "mechanism", script: adapted, trusted: false });
                 }
             } else if (raw.entries && typeof raw.entries === "object") addWorldbook(raw);
@@ -532,3 +536,17 @@ export function importMixRecipePack(pack: { recipe: MixRecipe; materials: MixMat
     });
     return `配方「${pack.recipe.name}」已入吧台，${pack.materials.length} 味材料入柜${keptNote}——导入的作品不能发布，材料内容不可改，搭配可以自己换`;
 }
+
+async function readMaterials(parse: (approved: boolean) => MixMaterial[]) {
+    try { return parse(false); }
+    catch (error) {
+        if (!(error instanceof CardAccessRequired)) throw error;
+        const { authorizeCard } = await import("../material-access");
+        await authorizeCard();
+        return parse(true);
+    }
+}
+export const readMixMaterialsFromJson = (text: string) =>
+    readMaterials(approved => parseMixMaterialsFromJson(text, approved));
+export const readMixMaterialsFromPng = (buffer: ArrayBuffer) =>
+    readMaterials(approved => parseMixMaterialsFromPng(buffer, approved));
