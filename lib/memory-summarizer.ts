@@ -1,3 +1,4 @@
+import { summaryRef } from "./summary-window";
 // lib/memory-summarizer.ts
 // Auto-summarization engine: summarizes short-term events into long-term memories.
 // Trigger: every N events (configurable). Short-term events are NOT deleted after summarization.
@@ -169,6 +170,10 @@ async function summarizeSource(characterId: string, characterName: string, sourc
         updatedAt: now,
         metadata: {
             summarySource: source,
+            ...(promptTemplate.includes("{{events}}") ? {
+                summaryRefs: allEntries.flatMap(e => e.summaryRefs ?? []),
+                summaryText: summaryRef({id:"",sessionId:"",role:"summary",content:summary}).signature,
+            } : {}),
             summarizedEvents: allEntries.length,
             timeSpan: `${earliest} ~ ${latest}`,
             sourceSessionIds,

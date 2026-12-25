@@ -14,7 +14,11 @@ const SIMPLE_ANTHROPIC_AUTO_MAX_TOKENS = 8192;
  * Priority: user-configured baseUrl > provider default.
  * Supports all 11 UI providers + Custom (relies on baseUrl field).
  */
-export function determineBaseUrl(config: { provider: string; baseUrl?: string }): string {
+export function determineBaseUrl(config: Pick<ApiConfig, "provider" | "baseUrl" | "anthropicRelay">): string {
+    if (config.baseUrl && isNativeAnthropicApi(config)) {
+        const root = config.baseUrl.trim().replace(/\/+$/, "").replace(/\/(messages|models)$/i, "");
+        return /\/v1$/i.test(root) ? root : root + "/v1";
+    }
     if (config.baseUrl) return config.baseUrl;
     switch (config.provider) {
         case "OpenAI":      return "https://api.openai.com/v1";
@@ -52,7 +56,7 @@ export function buildRequestHeaders(config: ApiConfig, baseUrl: string): Record<
         "Content-Type": "application/json",
     };
 
-    if (config.provider === "Anthropic" && !config.baseUrl) {
+    if (isNativeAnthropicApi(config)) {
         // Native Anthropic API uses x-api-key
         headers["x-api-key"] = config.apiKey;
         headers["anthropic-version"] = "2023-06-01";
@@ -73,11 +77,11 @@ export function buildRequestHeaders(config: ApiConfig, baseUrl: string): Record<
 /**
  * Check if this provider uses the native Anthropic Messages API format
  * (not OpenAI-compatible chat/completions).
- * Only true for direct Anthropic API — proxies/relays that wrap Anthropic
- * behind OpenAI-compatible endpoints should use Custom provider + baseUrl.
+ * Preserve existing relay configurations unless explicitly switched to Messages.
  */
-export function isNativeAnthropicApi(config: ApiConfig): boolean {
-    return config.provider === "Anthropic" && !config.baseUrl;
+export function isNativeAnthropicApi(config: Pick<ApiConfig, "provider" | "baseUrl" | "anthropicRelay">): boolean {
+    return config.provider === "Anthropic" && (!config.baseUrl || config.anthropicRelay === "native"
+        || (!config.anthropicRelay && /\/v1\/messages\/?$/i.test(config.baseUrl.trim())));
 }
 
 /**
@@ -263,9 +267,10 @@ export function extractUsage(data: Record<string, unknown>): { prompt_tokens?: n
         prompt_tokens: usage.prompt_tokens ?? (usage.input_tokens == null ? usage.promptTokenCount :
             usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)),
         completion_tokens: usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount,
-        total_tokens: usage.total_tokens ?? usage.totalTokenCount,
-        cached_tokens: usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? usage.cachedContentTokenCount ?? usage.prompt_cache_hit_tokens,
-        cache_write_tokens: usage.cache_creation_input_tokens,
+        total_tokens: usage.total_tokens ?? usage.totalTokenCount ?? (usage.input_tokens != null && usage.output_tokens != null
+            ? usage.input_tokens + usage.output_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) : undefined),
+        cached_tokens: usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? usage.cachedContentTokenCount ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? usage.input_tokens_details?.cached_tokens,
+        cache_write_tokens: usage.cache_creation_input_tokens ?? usage.cache_write_tokens ?? usage.prompt_tokens_details?.cache_creation_input_tokens,
     };
 }
 
@@ -418,7 +423,7 @@ export function extractLLMContent(data: Record<string, unknown>, provider?: stri
     if (openai) raw = String(openai).trim();
 
     // Anthropic Messages API
-    if (!raw) { const anthropic = d?.content?.[0]?.text; if (anthropic) raw = String(anthropic).trim(); }
+    if (!raw) { const anthropic = Array.isArray(d.content) ? d.content.filter((b: {type?:string}) => b.type === "text" || !b.type).map((b: {text?:string}) => b.text ?? "").join("") : ""; if (anthropic) raw = String(anthropic).trim(); }
 
     // Google Gemini
     if (!raw) raw = extractGeminiVisibleText(d?.candidates?.[0]?.content?.parts);

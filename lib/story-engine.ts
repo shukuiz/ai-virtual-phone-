@@ -1,3 +1,4 @@
+import { summaryWindow } from "./summary-window";
 import { loadCharacters } from "./character-storage";
 import {
   loadBindingConfig,
@@ -337,6 +338,7 @@ async function buildStoryPromptMessages(
 
   return assemblePromptPayload({
     character,
+    summaryWindow: summaryWindow(memories, history.map(m=>({...m,content:m.rawContent})), "story"),
     history: thoughtEnabled
       ? truncatedHistory.map((message) => ({ ...message, content: attachUserThought(message, message.content) }))
       : truncatedHistory,

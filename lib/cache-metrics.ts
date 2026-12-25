@@ -33,14 +33,22 @@ export function diagnosis(log:DebugInfo,logs:DebugInfo[]) {
         x.source===log.source && x.channel===log.channel).sort((a,b)=>b.timestamp.localeCompare(a.timestamp))[0];
     const a=old?.cacheTrace,b=log.cacheTrace;
     const p=log.usage?.prompt_tokens,c=log.usage?.cached_tokens;
-    const rate=p && c!=null && c<=p ? (100*c/p).toFixed(1)+"%" : "未知";
-    let result="暂无可比较的记录";
+    const rate=c==null ? "服务商未提供缓存读取量" :
+        p && c>=0 && c<=p ? (c===0 ? "本次没有读到缓存" : "重复利用了 "+(100*c/p).toFixed(1)+"% 的输入") :
+        "用量数据不足，无法计算比例";
+    let result="还没有可对比的记录";
     if(a && b) {
         const i=b.findIndex((x,j)=>a[j]?.hash!==x.hash);
         const index=i<0 ? b.length : i;
-        const names:Record<string,string>={memoryLongTerm:"长期记忆",memoryCore:"核心记忆",timeContext:"时间背景",calendarSchedule:"日程",user:"用户消息",assistant:"角色回复",system:"系统提示"};
-        const marker=b[index]?.marker || a[index]?.marker;
-        result=marker ? "第 "+(index+1)+" 段开始变化 · "+(names[marker]||marker) : "对比范围内的文本一致";
+        const marker=b[index]?.marker || a[index]?.marker || "";
+        const label=/history|^user$|^assistant$/i.test(marker) ? "聊天记录" :
+            /memory/i.test(marker) ? "记忆" : /timeContext|clockGuide/i.test(marker) ? "时间信息" :
+            /calendar/i.test(marker) ? "日程" : "系统提示或角色设定";
+        if(index===a.length && b.length>a.length) result="前面的内容没变，只在末尾增加了内容";
+        else if(!marker) result="对比范围内的文字没变";
+        else if(marker.includes("+")) result="第 "+(index+1)+" 段的多项内容合在一起，无法确定具体哪一项变了";
+        else if(/^history\s*\[0\]/i.test(marker)) result="最早发给 AI 的聊天内容变了，可能是旧消息移出了本次请求";
+        else result="从第 "+(index+1)+" 段开始不同，涉及"+label;
     }
-    return "命中率 "+rate+" · "+result;
+    return rate+"。"+result+"。";
 }

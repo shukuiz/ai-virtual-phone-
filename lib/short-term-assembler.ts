@@ -1,3 +1,4 @@
+import { summaryRef, type SummaryRef } from "./summary-window";
 import { bridgeItems } from "./scene-bridge";
 // lib/short-term-assembler.ts
 // Reads native app data (chat messages, moments posts/comments) and provides
@@ -55,6 +56,7 @@ function formatPhotoDirectiveForPrompt(msg: ChatMessage): string {
 }
 
 export type NativeTimelineEntry = {
+    summaryRefs?: SummaryRef[];
     id: string;
     sourceApp: "chat" | "moments" | "story" | "vn" | "map" | "game" | "diary" | "xiaohongshu" | "interview_magazine" | "cocreate" | "checkphone" | "custom_app" | "reading";
     sourceDetail?: "direct" | "group" | "system" | "story" | "chat_offline" | "game" | "diary_entry" | "notewall" | "xiaohongshu" | "black_market_theater" | "interview_issue" | "interview_shared_issue" | "cocreate_project" | "checkphone" | "custom_app_event" | "reading_annotation" | "reading_summary"; // chat sub-type: 1:1 vs group chat vs system note
@@ -286,6 +288,7 @@ export function loadNativeTimeline(
                 id: msg.id,
                 sourceApp: "chat",
                 sourceDetail: "group",
+                summaryRefs: !msg.mediaType && !msg.nativeToolCalls?.length ? [summaryRef(msg)] : undefined,
                 groupSessionId: gs.id,
                 groupName: gs.groupName || "群聊",
                 timestamp: msg.createdAt,
@@ -417,6 +420,7 @@ export function loadNativeTimeline(
                 id: msg.id,
                 sourceApp: "chat",
                 sourceDetail: "direct",
+                summaryRefs: !msg.mediaType && !msg.nativeToolCalls?.length ? [summaryRef(msg)] : undefined,
                 timestamp: msg.createdAt,
                 content: `${msgLabel} ${sender}: ${content}`,
             });
@@ -555,6 +559,7 @@ export function loadNativeTimeline(
     for (const storyEntry of storyEntries) {
         entries.push({
             id: storyEntry.id,
+            summaryRefs: storyEntry.summaryRefs,
             sourceApp: "story",
             sourceDetail: "story",
             timestamp: storyEntry.timestamp,
@@ -575,6 +580,7 @@ export function loadNativeTimeline(
     for (const offlineEntry of offlineEntries) {
         entries.push({
             id: offlineEntry.id,
+            summaryRefs: offlineEntry.summaryRefs,
             sourceApp: "chat",
             sourceDetail: "chat_offline",
             sessionId: offlineEntry.sessionId,

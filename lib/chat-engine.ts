@@ -1,3 +1,4 @@
+import { summaryWindow } from "./summary-window";
 // lib/chat-engine.ts
 
 import { createSseJsonParser, readChatResponse } from "./sse-json";
@@ -751,7 +752,12 @@ function mergeStreamUsage(previous: ReturnType<typeof extractUsage>, data: unkno
     if (!data || typeof data !== "object") return previous;
     const usage = extractUsage(data as Record<string, unknown>);
     if (!usage) return previous;
-    return { ...previous, ...Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== undefined)) };
+    const merged = { ...previous, ...Object.fromEntries(Object.entries(usage).filter(([, value]) => value !== undefined)) };
+    // Messages sends the input counters at message_start and final output at message_delta.
+    if ((data as {type?:string}).type === "message_delta" && merged.prompt_tokens != null && merged.completion_tokens != null) {
+        merged.total_tokens = merged.prompt_tokens + merged.completion_tokens;
+    }
+    return merged;
 }
 
 async function readSseStream(
@@ -1242,9 +1248,17 @@ export async function sendLLMToolStreamRequest(
         let buffer = "";
         // 容错解析：中转把超长工具参数 JSON 行切开时做碎片重组，
         // 不再因单行 JSON Parse error 杀掉整条流（写 APP 大参数时高发）
-        const sseParser = createSseJsonParser();
+        const sseParser = createSseJsonParser(request.providerKind === "anthropic");
+        let nativeFinished = false;
         const handleParsedDelta = async (data: unknown) => {
             {
+                    if (request.providerKind === "anthropic") {
+                        const frame = data as {type?:string; content?:unknown; stop_reason?:string; delta?:{stop_reason?:string}};
+                        if (frame?.type === "message_stop" || Array.isArray(frame?.content)) nativeFinished = true;
+                        if ((frame?.stop_reason ?? frame?.delta?.stop_reason) === "max_tokens" && (toolDrafts.size || Array.isArray(frame?.content) && frame.content.some(b=>b?.type==="tool_use"))) {
+                            throw new ChatEngineError("Claude 工具参数达到输出上限，已停止执行。");
+                        }
+                    }
                     usage = mergeStreamUsage(usage, data);
                     const delta = parseProviderStreamDelta(request.providerKind, data);
                     if (delta.reasoning) {
@@ -1301,6 +1315,9 @@ export async function sendLLMToolStreamRequest(
         }
         for (const data of sseParser.flush()) {
             await handleParsedDelta(data);
+        }
+        if (request.providerKind === "anthropic" && toolDrafts.size && !nativeFinished) {
+            throw new ChatEngineError("Claude 工具回复中断，已停止执行。");
         }
         const finalContent = contentStripper.flush();
         if (finalContent) {
@@ -2027,6 +2044,7 @@ export async function buildChatPromptMessages(
     const llmMessages = assemblePromptPayload({
         character,
         history: promptHistory,
+        summaryWindow: resolvedAppId === "chat" ? summaryWindow(memResults, historyForPrompt, isOfflineMode ? "offline" : "chat") : undefined,
         preset,
         worldBooks,
         regexes,

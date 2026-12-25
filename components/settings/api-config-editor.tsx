@@ -11,7 +11,7 @@ import type { ApiConfig } from "@/lib/settings-types";
 import { loadApiConfigs, saveApiConfigs } from "@/lib/settings-storage";
 import { loadApiConfigFolders, type ApiConfigFolder } from "@/lib/api-config-folders";
 import { generateEmbedding, isEmbeddingModelName } from "@/lib/memory-embedding";
-import { determineBaseUrl, simpleLLMCall } from "@/lib/api-helpers";
+import { determineBaseUrl, simpleLLMCall, buildRequestHeaders, isNativeAnthropicApi } from "@/lib/api-helpers";
 import { Toggle, Input } from "@/components/ui/form";
 import { Alert } from "@/components/ui/feedback";
 import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
@@ -28,7 +28,7 @@ export function forgetApiConfigEditorCache(id: string): void {
 }
 
 function getNativeToolProtocolLabel(config: ApiConfig): string {
-    if (config.provider === "Anthropic" && !config.baseUrl) return "Anthropic";
+    if (isNativeAnthropicApi(config)) return "Anthropic";
     if (config.provider === "Google") return "Gemini";
     return "OpenAI-compatible";
 }
@@ -65,7 +65,7 @@ async function fetchModelNames(config: ApiConfig): Promise<string[]> {
         ? `${modelsUrl}?key=${encodeURIComponent(config.apiKey)}`
         : modelsUrl;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (!isGoogleNative) headers["Authorization"] = `Bearer ${config.apiKey}`;
+    if (!isGoogleNative) Object.assign(headers, buildRequestHeaders(config, baseUrl));
 
     const response = await fetch(url, { method: "GET", headers });
 
@@ -260,6 +260,15 @@ export function ApiConfigEditorSheet({
                             </div>
 
                             <div className="flex flex-col gap-1">
+                                {config.provider === "Anthropic" && config.baseUrl && <>
+                                    <label className="menu-desc ml-1" htmlFor="relay-format">中转站接口格式</label>
+                                    <select id="relay-format" className="ui-select" value={isNativeAnthropicApi(config) ? "native" : "compatible"}
+                                        onChange={e => onUpdate({ anthropicRelay: e.target.value === "native" ? "native" : "compatible" })}>
+                                        <option value="compatible">OpenAI 兼容（原有方式）</option>
+                                        <option value="native">Claude 原生（Messages）</option>
+                                    </select>
+                                    <small className="menu-desc mb-3">中转站支持 Claude 原生接口时再选原生。填写服务商给的 API 地址，可带 /v1 或 /v1/messages。原生模式使用 x-api-key，能否命中缓存由服务商决定。</small>
+                                </>}
                                 <label className="menu-desc ml-1">API Key</label>
                                 <Input
                                     type="password"

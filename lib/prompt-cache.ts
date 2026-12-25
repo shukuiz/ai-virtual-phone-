@@ -1,9 +1,9 @@
 const key = "float.prompt-cache.v1";
-export const cacheDefaults = {enabled:true, stable:true, late:true, minutes:20};
+export const cacheDefaults = {enabled:true, stable:true, late:true, followSummary:false, minutes:20};
 export function cacheOptions() {
     try {
         const v=JSON.parse(localStorage.getItem(key) || "{}");
-        return {enabled:v.enabled!==false,stable:v.stable!==false,late:v.late!==false,
+        return {enabled:v.enabled!==false,stable:v.stable!==false,late:v.late!==false,followSummary:v.followSummary===true,
             minutes:[1,5,10,15,20,30,60].includes(v.minutes)?Number(v.minutes):20};
     } catch {return cacheDefaults;}
 }

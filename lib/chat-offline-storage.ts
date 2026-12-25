@@ -1,3 +1,5 @@
+import { summaryRef, type SummaryRef } from "./summary-window";
+import { buildOfflinePromptHistory } from "./offline-prompt-builder";
 import { loadChatSessions } from "./chat-storage";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
 import { kvGet, kvRemove, kvSet, registerDynamicPrefix } from "./kv-db";
@@ -20,6 +22,7 @@ export type ChatOfflineTurn = {
 };
 
 export type ChatOfflineProjectionEntry = {
+    summaryRefs?: SummaryRef[];
     id: string;
     sessionId: string;
     groupSessionId?: string;
@@ -183,6 +186,7 @@ export function loadChatOfflineProjectionEntries(
             const ts = formatChatTimestamp(turn.createdAt);
             entries.push({
                 id: `chat_offline_projection_${turn.id}`,
+                summaryRefs: buildOfflinePromptHistory(session,[turn],"").map(summaryRef),
                 sessionId: session.id,
                 ...(session.isGroup ? { groupSessionId: session.id } : {}),
                 timestamp: turn.createdAt,

@@ -108,6 +108,7 @@ export async function readChatResponse(response: Response, kind: string): Promis
     const body = (await response.text()).trim();
     if (!body) throw new Error("接口返回了空内容，请先检查用量再重试。");
     if (body.startsWith("<")) throw new Error("接口返回了网页，请检查 API 地址或中转站状态。");
+    if (kind === "anthropic" && /^(?:data:|event:|id:|retry:|:)/m.test(body)) return collectNativeMessage(body);
     if (kind !== "openai-compatible" || !/^(?:data:|event:|id:|retry:|:)/m.test(body)) {
         try {
             const json = JSON.parse(body);
@@ -152,4 +153,53 @@ export async function readChatResponse(response: Response, kind: string): Promis
     }
     const message = { role: "assistant", content, reasoning_content: reasoning, tool_calls: calls };
     return { choices: [{ index: 0, message, finish_reason: finish }], usage };
+}
+
+type NativeBlock = { type:string; text?:string; thinking?:string; name?:string; id?:string; input?:unknown };
+type NativeFrame = {
+    type:string; index?:number; content_block?:NativeBlock;
+    message?:{usage?:Record<string,unknown>}; usage?:Record<string,unknown>;
+    delta?:{text?:string; thinking?:string; partial_json?:string; stop_reason?:string};
+};
+
+// A relay may stream Messages events even when the client requested a single reply.
+function collectNativeMessage(body:string): Record<string,unknown> {
+    const parser = createSseJsonParser(true);
+    const blocks = new Map<number, NativeBlock>();
+    const fragments = new Map<number,string>();
+    const usage: Record<string,unknown> = {};
+    let stopped = false, reason: string | undefined;
+    function consume(frame:NativeFrame) {
+        if (frame.type === "error") throw new Error("Claude 接口在返回消息时报告错误。");
+        Object.assign(usage, frame.message?.usage, frame.usage);
+        const i = frame.index ?? 0;
+        if (frame.type === "content_block_start" && frame.content_block) blocks.set(i,frame.content_block);
+        if (frame.type === "content_block_delta") {
+            const d = frame.delta;
+            const block = blocks.get(i);
+            if (!block || !d) throw new Error("Claude 回复缺少开头，已停止处理。");
+            if (d.text) block.text = (block.text ?? "") + d.text;
+            if (d.thinking) block.thinking = (block.thinking ?? "") + d.thinking;
+            if (d.partial_json != null) fragments.set(i,(fragments.get(i) ?? "") + d.partial_json);
+        }
+        if (frame.type === "message_delta") reason = frame.delta?.stop_reason;
+        if (frame.type === "message_stop") stopped = true;
+    }
+    for (const event of body.replace(/\r\n?/g,"\n").split("\n\n")) {
+        for (const value of parser.pushEvent(event)) consume(value as NativeFrame);
+    }
+    for (const value of parser.flush()) consume(value as NativeFrame);
+    if (!blocks.size || !stopped) throw new Error("Claude 原生回复不完整，请检查中转站是否支持 Messages。");
+    const content = [...blocks].sort(([a],[b])=>a-b).map(([i,block])=>{
+        if (block.type === "tool_use") {
+            if (!block.name || reason === "max_tokens") throw new Error("工具调用不完整，已停止执行。");
+            const args = fragments.get(i);
+            if (args) {
+                try { block.input = JSON.parse(args); }
+                catch { throw new Error("工具参数不完整，已停止执行。"); }
+            }
+        }
+        return block;
+    });
+    return {type:"message",content,stop_reason:reason,usage};
 }

@@ -1,3 +1,4 @@
+import { summaryRef, type SummaryRef } from "./summary-window";
 import Dexie from "dexie";
 import { hydrateKvDb, kvGet, kvKeysWithPrefix, kvRemove, kvSet } from "./kv-db";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
@@ -108,6 +109,7 @@ export type StoryMessage = {
 };
 
 export type StoryProjectionEntry = {
+  summaryRefs?: SummaryRef[];
   id: string;
   timestamp: string;
   content: string;
@@ -542,9 +544,13 @@ export function loadStoryProjectionEntries(
     const summaryText = compactProjectionText(current.storySummary, 500);
     if (!summaryText) continue;
 
+    let start = i;
+    while (start > 0 && messages[start-1].role === "user") start--;
     const ts = formatChatTimestamp(current.createdAt);
     projections.push({
       id: `story_projection_${current.id}`,
+      summaryRefs: messages.slice(start,i+1).filter(m=>m.role!=="system")
+        .map(m=>summaryRef({...m,content:m.rawContent})),
       timestamp: current.createdAt,
       content: `[事件 ${ts}] ${summaryText}`,
     });

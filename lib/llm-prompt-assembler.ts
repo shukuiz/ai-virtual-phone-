@@ -1,3 +1,4 @@
+import { applySummaryWindow, type SummaryWindow } from "./summary-window";
 import { cacheOptions, orderContext, promptClock } from "./prompt-cache";
 // lib/llm-prompt-assembler.ts
 
@@ -47,6 +48,7 @@ export type LLMMessage = {
 };
 
 export interface AssemblerInput {
+    summaryWindow?: SummaryWindow;
     character: Character;
     history: ChatMessage[];
     preset: PresetConfig | null;
@@ -771,6 +773,10 @@ function isWBAtDepthPosition(entry: WorldBookEntry): boolean {
  * 预设里没有的东西一律不注入——不存在人设/世界书/记忆的硬编码兜底。
  */
 export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
+    return applySummaryWindow(input, assemblePromptPayloadCore);
+}
+
+function assemblePromptPayloadCore(input: AssemblerInput): LLMMessage[] {
     const { character, history, preset, worldBooks, regexes, userIdentity, userName = "User",
         longTermMemories, coreMemories, scheduleSummary } = input;
     const appId = input.appId ?? "chat";
@@ -1818,6 +1824,7 @@ export interface GroupMemberData {
 }
 
 export interface GroupAssemblerInput {
+    summaryWindow?: SummaryWindow;
     members: GroupMemberData[];
     history: ChatMessage[];
     preset: PresetConfig | null;
@@ -1981,6 +1988,10 @@ function pushGroupChronologicalShortTermBlocks(params: {
  * and the AI is asked to respond as all characters simultaneously.
  */
 export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessage[] {
+    return applySummaryWindow(input, assembleGroupPromptPayloadCore);
+}
+
+function assembleGroupPromptPayloadCore(input: GroupAssemblerInput): LLMMessage[] {
     const {
         members, history, preset, regexes, userIdentity,
         userName = "User", groupName, memberNames,

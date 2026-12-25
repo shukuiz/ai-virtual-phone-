@@ -1,3 +1,4 @@
+import { summaryWindow } from "./summary-window";
 // lib/group-chat-engine.ts
 // Group chat engine: single API call for all characters.
 
@@ -355,6 +356,7 @@ async function buildGroupChatPromptMessages(
 
     const now = new Date();
     const memberTimeContexts: Record<string, ReturnType<typeof buildCharacterTimeContext>> = {};
+    const summaries: import("./memory-types").MemoryEntry[] = [];
     const memberDataPromises = participantIds.map(async (charId): Promise<GroupMemberData | null> => {
         const character = charMap.get(charId);
         if (!character) return null;
@@ -380,6 +382,7 @@ async function buildGroupChatPromptMessages(
             ]);
             coreMemories = formatCoreMemories(coreResults);
             longTermMemories = formatLongTermMemories(results);
+            summaries.push(...results);
         } catch { /* ignore */ }
         return {
             character,
@@ -486,6 +489,7 @@ async function buildGroupChatPromptMessages(
     const llmMessages = assembleGroupPromptPayload({
         members,
         history: promptHistory,
+        summaryWindow: summaryWindow(summaries, history, "group_chat"),
         preset,
         regexes,
         appTags: activeAppTags,

@@ -2,6 +2,7 @@ import { cacheOptions } from "./prompt-cache";
 import type { LLMContentPart, LLMMessage } from "./llm-prompt-assembler";
 import type { ApiConfig, PresetConfig } from "./settings-types";
 import {
+    extractUsage,
     buildChatCompletionsUrl,
     buildRequestHeaders,
     determineBaseUrl,
@@ -591,10 +592,10 @@ function buildAnthropicRequest(
     if (system) {
         const cache = cacheOptions();
         const dynamic = system.search(/时间背景（仅在话题相关时参考）：|<(?:memoryLongTerm|memory_long_term|calendarSchedule|calendar_schedule)>/i);
-        const stable = dynamic > 0 ? system.slice(0, dynamic) : "";
+        const stable = dynamic < 0 ? system : system.slice(0, dynamic);
         // Avoid caching tiny prompts and keep relay compatibility.
         body.system = cache.enabled && cache.stable && isNativeAnthropicApi(config) && stable.length >= 4096
-            ? [{ type: "text", text: stable, cache_control: { type: "ephemeral" } }, { type: "text", text: system.slice(dynamic) }]
+            ? [{ type: "text", text: stable, cache_control: { type: "ephemeral" } }, ...(dynamic > 0 ? [{ type: "text", text: system.slice(dynamic) }] : [])]
             : system;
     }
     if (options.stream) body.stream = true;
@@ -767,7 +768,7 @@ function parseOpenAICompatibleResponse(data: unknown): LlmParsedResponse {
         reasoning: String(message?.reasoning_content ?? message?.reasoning ?? message?.thinking ?? ""),
         openRouterReasoningDetails,
         toolCalls,
-        usage: d.usage ? { ...d.usage, cached_tokens: (d.usage as any).prompt_tokens_details?.cached_tokens ?? (d.usage as any).prompt_cache_hit_tokens } : undefined,
+        usage: extractUsage(d),
         raw: data,
     };
 }
@@ -822,13 +823,7 @@ function parseAnthropicResponse(data: unknown): LlmParsedResponse {
         content,
         reasoning,
         toolCalls,
-        usage: d.usage ? {
-            prompt_tokens: (d.usage.input_tokens ?? 0) + (d.usage.cache_read_input_tokens ?? 0) + (d.usage.cache_creation_input_tokens ?? 0),
-            cached_tokens: d.usage.cache_read_input_tokens,
-            cache_write_tokens: d.usage.cache_creation_input_tokens,
-            completion_tokens: d.usage.output_tokens,
-            total_tokens: (d.usage.input_tokens ?? 0) + (d.usage.output_tokens ?? 0) + (d.usage.cache_read_input_tokens ?? 0) + (d.usage.cache_creation_input_tokens ?? 0),
-        } : undefined,
+        usage: extractUsage(d),
         raw: data,
     };
 }
@@ -906,6 +901,13 @@ function parseAnthropicStreamDelta(data: unknown): LlmStreamDelta {
         content_block?: { type?: string; id?: string; name?: string; input?: unknown };
         delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
     };
+    if (d.type === "error") throw new Error("Claude 中转站在返回消息时报告错误。");
+    if (Array.isArray((data as {content?:unknown}).content)) {
+        const full = parseAnthropicResponse(data);
+        return {content:full.content, reasoning:full.reasoning ?? "", toolCallDeltas: full.toolCalls.map((call,index) => ({
+            index, id:call.id, name:call.name, args:call.args,
+        }))};
+    }
     if (d.type === "content_block_start" && d.content_block?.type === "tool_use") {
         return {
             content: "",
