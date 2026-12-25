@@ -12,8 +12,8 @@ export async function digest(value:string) {
 // plain Postgres (Neon HTTP SQL API) instead of Supabase PostgREST. Only the
 // float_invites paths used by material-access are translated.
 async function neonQuery(query:string, params:unknown[] = []) {
-  const url = process.env.FLOAT_DATABASE_URL || "";
-  const host = new URL(url).host;
+  const url = (process.env.FLOAT_DATABASE_URL || "").trim();
+  const host = new URL(url).host.replace(/^[^.]+/, "api");
   const response = await fetch(`https://${host}/sql`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Neon-Connection-String": url },
