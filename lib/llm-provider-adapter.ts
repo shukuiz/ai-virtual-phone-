@@ -589,6 +589,18 @@ function buildAnthropicRequest(
     if (enabled.has("temperature")) body.temperature = preset?.temperature ?? 0.8;
     if (preset && enabled.has("top_p")) body.top_p = preset.top_p ?? 1;
     if (enabled.has("top_k")) body.top_k = preset?.top_k ?? 0;
+    // Explicit opt-in only. Do not send Claude parameters to OpenAI-compatible relays.
+    if (config.requestThoughtSummary && /claude/i.test(config.defaultModel)) {
+        const adaptive = /(?:opus|sonnet)[-.](?:[5-9]|4[-.][6-9])/i.test(config.defaultModel);
+        if (adaptive || Number(body.max_tokens) > 1024) {
+            body.thinking = adaptive
+                ? { type: "adaptive", display: "summarized" }
+                : { type: "enabled", budget_tokens: 1024 };
+            delete body.temperature;
+            delete body.top_p;
+            delete body.top_k;
+        }
+    }
     if (system) {
         const cache = cacheOptions();
         const dynamic = system.search(/时间背景（仅在话题相关时参考）：|<(?:memoryLongTerm|memory_long_term|calendarSchedule|calendar_schedule)>/i);
@@ -658,6 +670,9 @@ function buildGeminiRequest(
     delete headers.Authorization;
     const enabled = resolveEnabledGenerationParameters(preset);
     const generationConfig: Record<string, unknown> = {};
+    if (config.requestThoughtSummary && /gemini/i.test(config.defaultModel)) {
+        generationConfig.thinkingConfig = { includeThoughts: true };
+    }
     if (enabled.has("temperature")) generationConfig.temperature = preset?.temperature ?? 0.8;
     if (enabled.has("top_p")) generationConfig.topP = preset?.top_p ?? 1;
     if (enabled.has("top_k")) generationConfig.topK = preset?.top_k ?? 0;

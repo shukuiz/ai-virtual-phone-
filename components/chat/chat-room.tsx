@@ -6885,7 +6885,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                         ) : null}
                                     </div>
                                     {/* 思维链触发条（线下模式，Claude app 风格）：优先展示预设格式 <thinking> 解析结果，缺省回退模型 API 原生思考 */}
-                                    {(turn.thinkingText || turn.reasoningText) && (
+                                    {session.showThoughtSummary !== false && (turn.thinkingText || turn.reasoningText) && (
                                         <button
                                             type="button"
                                             className="chat-reasoning-trigger"
@@ -7128,7 +7128,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         session.collapseBilingualTranslation, userIdentity, userAvatarUrl,
                         groupUserIdentities, character, charAvatarUrl(character), character?.name, stickerReady
                     ] : null} render={() => {
-                    const renderMsg = msg;
+                    const renderMsg = session.showThoughtSummary === false && msg.reasoningText
+                        ? { ...msg, reasoningText: undefined } : msg;
                     const userThoughtRun = userThoughtRuns.byStart.get(idx);
                     const userThoughtAfterNotice = userThoughtRuns.afterNotice.get(idx);
                     const userThoughtMark = userThoughtRun ?? userThoughtAfterNotice;

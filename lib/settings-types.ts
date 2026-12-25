@@ -161,6 +161,8 @@ export type ApiConfig = {
     apiKey: string;
     baseUrl?: string;
     defaultModel: string;
+    /** Request-local only. Never persisted on the shared API profile. */
+    requestThoughtSummary?: boolean;
     anthropicRelay?: "native" | "compatible";
     enableNativeTools?: boolean;
     enableImageRecognition: boolean;

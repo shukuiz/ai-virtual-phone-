@@ -446,6 +446,7 @@ export function ChatSettingsPanel({
     const [charReactions, setCharReactions] = useState(() => getCharReactions(session));
     const [charReactionDraft, setCharReactionDraft] = useState<string[] | null>(null);
     // 流式生成：按会话区分（线上/线下），存 ChatSession 字段，默认关
+    const [showThoughtSummary, setShowThoughtSummary] = useState(session.showThoughtSummary === true);
     const [streamOnline, setStreamOnline] = useState(session.streamOnline === true);
     const [streamOffline, setStreamOffline] = useState(session.streamOffline === true);
     const defaultBilingualPrompt = session.isGroup ? DEFAULT_GROUP_CHAT_BILINGUAL_PROMPT : DEFAULT_CHAT_BILINGUAL_PROMPT;
@@ -1332,6 +1333,19 @@ export function ChatSettingsPanel({
                                 </div>
                             </div>
                         )}
+                        <div className="menu-item">
+                            <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.api} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">显示 AI 的思考过程</span>
+                                <span className="menu-desc">只对这个聊天生效，线上线下都能用。开启后会向支持的模型请求思考摘要，有时会多花时间和费用。有摘要时，点回复上方就能看。</span>
+                            </div>
+                            <div className="menu-right">
+                                <Toggle checked={showThoughtSummary} onChange={c => {
+                                    setShowThoughtSummary(c);
+                                    updateSession({ showThoughtSummary: c });
+                                }} />
+                            </div>
+                        </div>
                         <div className="menu-item">
                             <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.api} />
                             <div className="menu-label-group">

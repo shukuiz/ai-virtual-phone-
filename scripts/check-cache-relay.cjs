@@ -35,6 +35,22 @@ async function test() {
         }
     }
     const body=adapter.buildProviderRequest(native,null,messages).body;
+    assert.equal(body.thinking,undefined);
+    const claude={...native,defaultModel:"claude-opus-4-6",requestThoughtSummary:true};
+    const gemini={...original,provider:"Google",defaultModel:"gemini-2.5-pro",requestThoughtSummary:true};
+    for (const stream of [false,true]) {
+        const build = cfg=>adapter.buildProviderRequest(cfg,null,messages,{stream}).body;
+        assert.deepEqual(build(claude).thinking,{type:"adaptive",display:"summarized"});
+        assert.equal(build(claude).temperature,undefined);
+        assert.equal(build({...claude,provider:"Custom"}).thinking,undefined);
+        assert.equal(build(gemini).generationConfig.thinkingConfig.includeThoughts,true);
+        assert.equal(build({...gemini,requestThoughtSummary:false}).generationConfig.thinkingConfig,undefined);
+        assert.equal(build(native).thinking,undefined);
+    }
+    assert.equal(adapter.parseProviderResponse("gemini",{candidates:[{content:{parts:[
+        {thought:true,text:"summary"},{text:"answer"}]}}]}).reasoning,"summary");
+    assert.equal(adapter.parseProviderStreamDelta("anthropic",{type:"content_block_delta",
+        delta:{type:"thinking_delta",thinking:"summary"}}).reasoning,"summary");
     assert.equal(body.system[0].cache_control.type,"ephemeral");
     prefs.stable=false;
     assert.equal(adapter.buildProviderRequest(native,null,messages).body.system,messages[0].content);

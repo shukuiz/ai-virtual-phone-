@@ -323,8 +323,10 @@ async function buildGroupChatPromptMessages(
     const apiConfigs = loadApiConfigs();
     const boundConfigId = options?.apiConfigId || activeSlot.apiConfigId;
     if (!boundConfigId) throw new ChatEngineError("No API Configuration bound for group chat.");
-    const config = apiConfigs.find(c => c.id === boundConfigId);
-    if (!config) throw new ChatEngineError("API Configuration not found for group chat.");
+    const boundApi = apiConfigs.find(c => c.id === boundConfigId);
+    if (!boundApi) throw new ChatEngineError("API Configuration not found for group chat.");
+    const config = session.showThoughtSummary === true
+        ? { ...boundApi, requestThoughtSummary: true } : boundApi;
 
     const presets = loadPresets();
     let preset = activeSlot.presetId ? presets.find(p => p.id === activeSlot.presetId) || null : null;
@@ -602,7 +604,7 @@ async function runNativeGroupToolLoop(params: {
     const { session, llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, appTags, signal, callbacks } = params;
     const MAX_TOOL_ROUNDS = 5;
     let askedAfterProposal = false;
-    const onlineThinkingEnabled = preset?.online_thinking_enabled === true;
+    const onlineThinkingEnabled = preset?.online_thinking_enabled === true || config.requestThoughtSummary === true;
     const onlineThinkingTag = preset?.online_thinking_tag?.trim() || "thinking";
     const persistedSession = loadChatSessions().find(item => item.id === session.id);
     let expandedSourceIds = normalizeNativeExpandedToolSourceIds(
@@ -633,8 +635,8 @@ async function runNativeGroupToolLoop(params: {
                 }, {
                     onDelta: (text) => callbacks?.onStreamDelta?.(text),
                     // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）
-                    // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                    onReasoningDelta: onlineThinkingEnabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
+                    // 主动请求摘要时保留原生结果，有预设标签时再用标签内容替换
+                    onReasoningDelta: onlineThinkingEnabled && !config.requestThoughtSummary ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
                 });
             } else {
                 result = await sendLLMToolRequest(config, preset, requestMessages, nativeBundle.definitions, regexes, meta, {
@@ -657,7 +659,7 @@ async function runNativeGroupToolLoop(params: {
         // 线上思维链标签解析：开启时每轮从正文提取 <tag> 思维链（覆盖原生），并剥离标签后再做后续解析
         let displayContent = result.content;
         if (onlineThinkingEnabled) {
-            const tagThinking = extractThinkingTag(displayContent, onlineThinkingTag);
+            const tagThinking = extractThinkingTag(displayContent, onlineThinkingTag) || (config.requestThoughtSummary ? result.reasoning : undefined);
             if (tagThinking) callbacks?.onReasoning?.(tagThinking);
             displayContent = stripOnlineThinkingTag(displayContent, onlineThinkingTag);
         }
@@ -677,7 +679,7 @@ async function runNativeGroupToolLoop(params: {
         await callbacks?.onNativeToolAssistantTurn?.({
             content: displayContent,
             rawContent: displayContent,
-            reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || undefined) : result.reasoning,
+            reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || (config.requestThoughtSummary ? result.reasoning : undefined)) : result.reasoning,
             openRouterReasoningDetails: onlineThinkingEnabled ? undefined : result.openRouterReasoningDetails,
             toolCalls: result.toolCalls,
         });
@@ -782,7 +784,7 @@ async function runNativeGroupToolLoop(params: {
         requestMessages.push({
             role: "assistant",
             content: assistantForToolContext,
-            reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || undefined) : result.reasoning,
+            reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || (config.requestThoughtSummary ? result.reasoning : undefined)) : result.reasoning,
             openRouterReasoningDetails: onlineThinkingEnabled ? undefined : result.openRouterReasoningDetails,
             toolCalls: result.toolCalls,
         });
@@ -851,7 +853,7 @@ export async function generateGroupChatCompletion(
     const meta = { characterName: `群聊:${session.groupName || "群聊"}` };
     let finalRawOutput = "";
     // 线上思维链标签解析：预设开启时从正文提取 <tag> 思维链（覆盖原生），并剥离标签后再做后续解析
-    const onlineThinkingEnabled = preset?.online_thinking_enabled === true;
+    const onlineThinkingEnabled = preset?.online_thinking_enabled === true || config.requestThoughtSummary === true;
     const onlineThinkingTag = preset?.online_thinking_tag?.trim() || "thinking";
 
     if (nativeToolProtocolForConfig(config) && enabledTools.length > 0) {
@@ -891,8 +893,8 @@ export async function generateGroupChatCompletion(
                 }, {
                     onDelta: (text) => callbacks?.onStreamDelta?.(text),
                     // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）
-                    // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                    onReasoningDelta: onlineThinkingEnabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
+                    // 主动请求摘要时保留原生结果，有预设标签时再用标签内容替换
+                    onReasoningDelta: onlineThinkingEnabled && !config.requestThoughtSummary ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
                 });
                 filteredOutput = streamResult.content;
             } else {
@@ -901,8 +903,8 @@ export async function generateGroupChatCompletion(
                     appTags,
                     debugSessionId: session.id,
                     signal: options?.signal,
-                    // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                    onReasoning: onlineThinkingEnabled ? undefined : callbacks?.onReasoning,
+                    // 主动请求摘要时保留原生结果，有预设标签时再用标签内容替换
+                    onReasoning: onlineThinkingEnabled && !config.requestThoughtSummary ? undefined : callbacks?.onReasoning,
                 });
             }
         } catch (err) {
@@ -1081,8 +1083,8 @@ export async function generateGroupChatCompletion(
                         }, {
                             onDelta: (text) => callbacks?.onStreamDelta?.(text),
                             // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）
-                            // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                            onReasoningDelta: onlineThinkingEnabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
+                            // 主动请求摘要时保留原生结果，有预设标签时再用标签内容替换
+                            onReasoningDelta: onlineThinkingEnabled && !config.requestThoughtSummary ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
                         });
                         finalRawOutput = streamFinal.content;
                     } else {
@@ -1091,8 +1093,8 @@ export async function generateGroupChatCompletion(
                             appTags,
                             debugSessionId: session.id,
                             signal: options?.signal,
-                            // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
-                            onReasoning: onlineThinkingEnabled ? undefined : callbacks?.onReasoning,
+                            // 主动请求摘要时保留原生结果，有预设标签时再用标签内容替换
+                            onReasoning: onlineThinkingEnabled && !config.requestThoughtSummary ? undefined : callbacks?.onReasoning,
                         });
                     }
                     throwIfAborted(options?.signal);
@@ -1201,7 +1203,7 @@ export async function generateGroupOfflineChatCompletion(
     );
     const summaryTag = preset?.story_summary_tag?.trim() || "summary";
     const thinkingTag = preset?.thinking_tag?.trim() || "thinking";
-    const offlineTagEnabled = preset?.offline_thinking_enabled === true;
+    const offlineTagEnabled = preset?.offline_thinking_enabled === true || config.requestThoughtSummary === true;
     let reasoning = "";
     const meta = { characterName: `群聊:${session.groupName || "群聊"}` };
     const requestOptions = {
