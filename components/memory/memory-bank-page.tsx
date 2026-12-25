@@ -3,6 +3,8 @@
 import { Component, useState, useEffect, useCallback, type CSSProperties, type ReactNode } from "react";
 import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, SlidersHorizontal, ArrowUpDown, type LucideIcon } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
+import { SceneSettings } from "./scene-settings";
+import type { Source } from "@/lib/scene-memory";
 import { MemoryTimeline } from "./memory-timeline";
 import { Toggle } from "@/components/ui/form";
 import { loadCharacters } from "@/lib/character-storage";
@@ -23,7 +25,6 @@ import {
     deleteCharacterMemoriesByType,
     getAllCharacterIdsWithMemories,
     getMemoryCountByType,
-    getLastSummarizedTimestamp,
     getLastCoreSummarizedTimestamp,
 } from "@/lib/memory-storage";
 import { hydrateChatStorage } from "@/lib/chat-storage";
@@ -502,7 +503,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         onNotice?.(msg);
     };
 
-    const handleManualSummarize = async (range: SummarizeRange = "auto") => {
+    const handleManualSummarize = async (range: SummarizeRange = "auto", source?: Source) => {
         if (!selectedCharId || summarizing) return;
         setSummarizeRangeOpen(false);
         setSummarizing(true);
@@ -510,22 +511,10 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
             const sinceTimestamp = typeof range === "number"
                 ? new Date(Date.now() - range * 86400000).toISOString()
                 : undefined;
-            const afterTimestamp = range === "all"
-                ? undefined
-                : sinceTimestamp ?? getLastSummarizedTimestamp(selectedCharId) ?? undefined;
-            const timelineCount = loadNativeTimeline(
-                selectedCharId,
-                afterTimestamp ? { afterTimestamp } : undefined,
-            ).length;
-            if (timelineCount < 4) {
-                showNotice("所选范围内事件不足 4 条");
-                return;
-            }
-
             const result = await runSummarizationPipeline(
                 selectedCharId,
                 selectedChar?.name ?? "",
-                range === "all" ? { force: true } : sinceTimestamp ? { sinceTimestamp } : undefined,
+                { source, force: range === "all", sinceTimestamp },
             );
             if (result.success) {
                 showNotice("总结完成");
@@ -1058,7 +1047,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                                 <MemorySettingsIcon icon={Zap} color={BINDING_ACCENTS.memory} />
                                 <div className="menu-label-group">
                                     <span className="menu-label">长期记忆手动总结</span>
-                                    <span className="menu-desc">将新产生的事件整理为长期记忆</span>
+                                    <span className="menu-desc">各应用分别总结，每个有新记录的应用调用一次总结接口</span>
                                 </div>
                                 <div className="menu-right">
                                     <button
@@ -1304,7 +1293,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                     <MemorySettingsSliderItem
                         icon={Clock}
                         color={BINDING_ACCENTS.api}
-                        label="总结间隔"
+                        label="默认总结间隔"
                         desc="每 N 条事件自动触发总结"
                         value={config.summarizationEventInterval ?? 50}
                         min={10}
@@ -1325,6 +1314,13 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                     />
                 </div>
 
+                <SceneSettings config={config} id={selectedCharId} busy={summarizing}
+                    summarize={key => void handleManualSummarize("auto", key)}
+                    save={patch => {
+                        const next = { ...loadMemoryConfig(), ...patch };
+                        setConfig(next);
+                        saveMemoryConfig(next);
+                    }} />
                 {/* Summarization Prompt Editor */}
                 <p className="menu-group-desc mx-2">长期记忆提示词</p>
                 <div className="menu-group">

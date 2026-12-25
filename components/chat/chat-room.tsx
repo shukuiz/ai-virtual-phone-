@@ -28,6 +28,7 @@ import rehypeRaw from "rehype-raw";
 import remarkGfm from "remark-gfm";
 import { createPortal } from "react-dom";
 
+import { maybeRunSummarization } from "@/lib/memory-summarizer";
 import { loadCharacters } from "@/lib/character-storage";
 import { Character } from "@/lib/character-types";
 import { loadCustomAppChatPlusActions, type RegisteredCustomAppChatPlusAction } from "@/lib/custom-app-chat-directives";
@@ -5260,6 +5261,10 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     thinkingTag: result.thinkingTag,
                 });
                 setOfflineTurns(prev => [...prev, saved]);
+                const ids = session.isGroup ? session.participantIds ?? [] : [session.contactId];
+                for (const char of loadCharacters().filter(c => ids.includes(c.id))) {
+                    void maybeRunSummarization(char.id, char.name);
+                }
             } catch (error: any) {
                 if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
                 offlineTextInputRef.current?.setText(currentText);
@@ -5410,6 +5415,10 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 thinkingTag: result.thinkingTag,
             });
             setOfflineTurns([...baseTurns, saved]);
+                const ids = session.isGroup ? session.participantIds ?? [] : [session.contactId];
+                for (const char of loadCharacters().filter(c => ids.includes(c.id))) {
+                    void maybeRunSummarization(char.id, char.name);
+                }
         } catch (error: any) {
             if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
             offlineTextInputRef.current?.setText(retryInput);

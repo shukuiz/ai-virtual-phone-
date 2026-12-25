@@ -65,7 +65,7 @@ import {
     resolveStatusRegionComposition,
     resolveStatusRegionFullExample,
 } from "./chat-status-region";
-import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
+import { loadMemoryConfig } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
 import { maybeRunSummarization } from "./memory-summarizer";
@@ -290,9 +290,6 @@ function scheduleGroupMemorySummarization(
         const character = chars.find(c => c.id === characterId);
         if (!character) continue;
 
-        for (let i = 0; i < totalNewEvents; i++) {
-            incrementEventCounter(characterId);
-        }
 
         maybeRunSummarization(characterId, character.name)
             .catch(err => console.warn("[GroupChat] Memory counter/summarization failed:", err));

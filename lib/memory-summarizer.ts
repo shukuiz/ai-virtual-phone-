@@ -9,8 +9,7 @@ import {
     loadMemoryEntries,
     saveMemoryEntry,
     deleteMemoryEntries,
-    getEventCounter,
-    resetEventCounter,
+
     getLastSummarizedTimestamp,
     setLastSummarizedTimestamp,
     incrementCoreMemoryCounter,
@@ -21,71 +20,81 @@ import { generateEmbedding, resolveEmbeddingModel } from "./memory-embedding";
 import { simpleLLMCall } from "./api-helpers";
 import { maybeRunCoreMemoryPipeline } from "./core-memory-builder";
 
-/** Per-character lock to prevent concurrent summarization. */
-const summarizingSet = new Set<string>();
+import { interval, sourceKeys, sourceOf, sources, type Source } from "./scene-memory";
+import type { NativeTimelineEntry } from "./short-term-assembler";
 
-/**
- * Check if summarization should run based on event counter, then execute.
- * Trigger: counter >= summarizationEventInterval.
- * API config is resolved from auxiliary binding (global, not per-character).
- */
-export async function maybeRunSummarization(
-    characterId: string,
-    characterName: string
-): Promise<void> {
-    const config = loadMemoryConfig();
-    if (!config.autoSummarizeEnabled) return;
+type SummaryOptions = { force?: boolean; sinceTimestamp?: string; source?: Source; automatic?: boolean };
+const queues = new Map<string, Promise<unknown>>();
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-    const counter = getEventCounter(characterId);
-    if (counter < config.summarizationEventInterval) return;
-
-    if (summarizingSet.has(characterId)) return;
-    summarizingSet.add(characterId);
-    try {
-        await runSummarizationPipeline(characterId, characterName);
-    } finally {
-        summarizingSet.delete(characterId);
-    }
+// Read the previous shared cursor only as a migration baseline. Never advance it.
+function cursor(id: string, source: Source) {
+    return getLastSummarizedTimestamp(id + "/" + source) ?? getLastSummarizedTimestamp(id) ?? undefined;
 }
 
-/**
- * Run the full summarization pipeline.
- * Reads events since last summarization, summarizes them, saves as long-term memory.
- * Does NOT delete short-term events — they are only trimmed by token budget elsewhere.
- * API config is resolved from auxiliary binding (global, not per-character).
- */
-export async function runSummarizationPipeline(
-    characterId: string,
-    characterName: string,
-    options?: {
-        force?: boolean;
-        /** 手动指定总结起点（覆盖进度水位线）；force 为真时忽略 */
-        sinceTimestamp?: string;
-    }
-): Promise<{ success: boolean; error?: string }> {
+export function pendingBySource(id: string, options: SummaryOptions = {}) {
     const config = loadMemoryConfig();
+    const groups = new Map<Source, NativeTimelineEntry[]>();
+    const keys = options.source ? [options.source] : sourceKeys;
+    const dates = new Map(keys.map(key => [key, options.force ? undefined : options.sinceTimestamp ?? cursor(id, key)]));
+    const stamps = Array.from(dates.values());
+    const afterTimestamp = stamps.every(Boolean) ? stamps.sort()[0] : undefined;
+    const entries = filterTimelineByAllowedSources(loadNativeTimeline(id, { afterTimestamp }), config.shortTermAllowedSources);
+    for (const entry of entries) {
+        const source = sourceOf(entry);
+        if (!dates.has(source)) continue;
+        const after = dates.get(source);
+        if (after && entry.timestamp <= after) continue;
+        const group = groups.get(source) ?? [];
+        group.push(entry);
+        groups.set(source, group);
+    }
+    return groups;
+}
 
+// Wait for the reply bubbles to be persisted. Recount from saved events, so
+// editing, retrying or deleting a turn cannot inflate an in-memory counter.
+export async function maybeRunSummarization(id: string, name: string) {
+    if (!loadMemoryConfig().autoSummarizeEnabled) return;
+    clearTimeout(timers.get(id));
+    timers.set(id, setTimeout(() => {
+        timers.delete(id);
+        void runSummarizationPipeline(id, name, { automatic: true })
+            .catch(error => console.warn("[Memory] summary failed", error));
+    }, 1200));
+}
+
+export async function runSummarizationPipeline(characterId: string, characterName: string, options: SummaryOptions = {}) {
+    const previous = queues.get(characterId) ?? Promise.resolve();
+    const job = previous.catch(() => undefined).then(async () => {
+        const config = loadMemoryConfig();
+        const failures: string[] = [];
+        let saved = 0;
+        for (const [source, entries] of pendingBySource(characterId, options)) {
+            if (options.automatic && (!config.autoSummarizeEnabled || config.sourceRules?.[source]?.enabled === false
+                || entries.length < interval(config, source))) continue;
+            try {
+                const result = await summarizeSource(characterId, characterName, source, entries);
+                if (result.success) saved++;
+                else failures.push(sources[source] + "：" + result.error);
+            } catch (error) {
+                failures.push(sources[source] + "：" + String(error));
+            }
+        }
+        if (failures.length) return { success:false, error:failures.join("；") };
+        return { success:saved > 0, error:saved ? undefined : "没有可总结的新记录" };
+    });
+    queues.set(characterId, job);
+    try { return await job; }
+    finally { if (queues.get(characterId) === job) queues.delete(characterId); }
+}
+
+async function summarizeSource(characterId: string, characterName: string, source: Source, allEntries: NativeTimelineEntry[]) {
+    const config = loadMemoryConfig();
     // Resolve API from auxiliary binding
     const apiConfig = resolveAuxiliaryApiConfig("memorySummaryApiConfigId");
     if (!apiConfig) {
         return { success: false, error: "未配置记忆总结 API（请在绑定配置 → 辅助API绑定中设置）" };
-    }
-
-    // Read native app data (chat messages, moments) directly — no separate event log
-    const afterTimestamp = options?.force
-        ? undefined
-        : options?.sinceTimestamp ?? (getLastSummarizedTimestamp(characterId) ?? undefined);
-    // 记忆来源开关同样作用于长期总结：被关掉的来源不进总结素材。
-    // 进度水位线取「过滤后」最后一条的时间，因此关掉的来源不会把水位线推过头，
-    // 但已被水位线越过的内容重新打开后也不会回补——这一点在设置里已注明。
-    const allEntries = filterTimelineByAllowedSources(
-        loadNativeTimeline(characterId, afterTimestamp ? { afterTimestamp } : undefined),
-        config.shortTermAllowedSources,
-    );
-
-    if (allEntries.length < 4) {
-        if (!options?.force) resetEventCounter(characterId);
-        return { success: false, error: allEntries.length === 0 ? "没有可总结的事件" : "事件不足 4 条" };
     }
 
     const formatted = formatTimelineForSummarization(allEntries);
@@ -106,7 +115,7 @@ export async function runSummarizationPipeline(
     const result = await simpleLLMCall(
         apiConfig,
         [{ role: "user", content: summaryPrompt }],
-        { temperature: 0.3, label: `记忆总结·${characterName}` },
+        { temperature: 0.3, label: `记忆总结·${characterName}·${sources[source]}` },
     );
 
     if (!result.content) {
@@ -159,6 +168,7 @@ export async function runSummarizationPipeline(
         createdAt: now,
         updatedAt: now,
         metadata: {
+            summarySource: source,
             summarizedEvents: allEntries.length,
             timeSpan: `${earliest} ~ ${latest}`,
             sourceSessionIds,
@@ -166,9 +176,7 @@ export async function runSummarizationPipeline(
     };
     await saveMemoryEntry(longTermEntry);
 
-    // Update last summarized timestamp + reset counter
-    setLastSummarizedTimestamp(characterId, latest);
-    resetEventCounter(characterId);
+    if (latest > (cursor(characterId, source) ?? "")) setLastSummarizedTimestamp(characterId + "/" + source, latest);
 
     // Enforce long-term limit
     const allLongTerm = await loadMemoryEntries(characterId);
