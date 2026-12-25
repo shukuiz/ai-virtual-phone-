@@ -1,0 +1,181 @@
+/* Float's update diary, shared between the startup card and history. */
+.float-update-dialog {
+  box-sizing: border-box;
+  width: min(88%, 382px);
+  max-width: 382px;
+  max-height: min(82dvh, 620px);
+  padding: 24px;
+  border-radius: 28px;
+  gap: 17px;
+  color: var(--c-text);
+  border: 1px solid var(--c-panel-border);
+  text-align: left;
+}
+.float-update-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.float-update-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border-radius: 999px;
+  color: var(--c-accent, var(--c-action-blue, #6688b5));
+  background: color-mix(in srgb, var(--c-accent, var(--c-action-blue, #6688b5)) 11%, var(--c-panel));
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .015em;
+}
+.float-update-top time,
+.float-update-history time {
+  font-size: 12px;
+  color: var(--c-text);
+  opacity: 1;
+  font-variant-numeric: tabular-nums;
+}
+.float-update-heading {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+  padding: 3px 0 15px;
+  border-bottom: 1px solid var(--c-panel-border);
+  flex-shrink: 0;
+}
+.float-update-heading h2,
+.float-update-history h2 {
+  margin: 0;
+  color: var(--c-text-title);
+  font-weight: 650;
+  font-size: calc(22px * var(--app-text-scale, 1));
+  line-height: 1.3;
+  letter-spacing: -.02em;
+  overflow-wrap: anywhere;
+}
+.float-update-heading > span,
+.float-update-history-copy > span {
+  font-size: calc(14px * var(--app-text-scale, 1));
+  color: var(--c-accent, var(--c-action-blue, #6688b5));
+  letter-spacing: .015em;
+}
+.float-update-dialog .float-update-body {
+  text-align: left;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.float-update-items {
+  display: grid;
+  gap: 18px;
+}
+.float-update-item {
+  display: grid;
+  grid-template-columns: 6px minmax(0,1fr);
+  gap: 10px;
+  align-items: start;
+}
+.float-update-item-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--c-accent, var(--c-action-blue, #6688b5));
+  margin-top: 8px;
+}
+.float-update-item h3 {
+  font-size: calc(14px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  font-weight: 650;
+  margin: 0 0 5px;
+  color: var(--c-text-title);
+  overflow-wrap: anywhere;
+}
+.float-update-item p,
+.float-update-dialog .float-update-item p {
+  font-size: calc(13px * var(--app-text-scale, 1));
+  line-height: 1.65;
+  color: var(--c-text-title);
+  opacity: .84;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.float-update-item .float-update-entry,
+.float-update-dialog .float-update-item .float-update-entry {
+  color: var(--c-accent, var(--c-action-blue, #6688b5));
+  opacity: 1;
+  font-size: calc(11px * var(--app-text-scale, 1));
+  margin-top: 5px;
+}
+.float-update-note,
+.float-update-dialog .float-update-note {
+  margin: 18px 0 0;
+  background: color-mix(in srgb, var(--c-accent, var(--c-action-blue, #6688b5)) 7%, var(--c-panel));
+  border-radius: 14px;
+  padding: 11px 13px;
+  color: var(--c-text);
+  font-size: calc(11.5px * var(--app-text-scale, 1));
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.float-update-footer {
+  display: flex;
+  flex-shrink: 0;
+}
+.float-update-confirm {
+  width: 100%;
+  min-height: 46px;
+  border-radius: 15px;
+  font-weight: 600;
+}
+.float-update-history {
+  padding: 12px 16px 28px;
+  display: grid;
+  gap: 12px;
+  color: var(--c-text);
+}
+.float-update-history-card {
+  background: var(--c-panel);
+  border: 1px solid var(--c-panel-border);
+  border-radius: 22px;
+  overflow: hidden;
+  padding: 19px;
+}
+.float-update-history-card > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  list-style: none;
+}
+.float-update-history-card > summary::-webkit-details-marker { display: none; }
+.float-update-history-copy {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.float-update-history h2 { font-size: calc(17px * var(--app-text-scale, 1)); }
+.float-update-history-chevron {
+  width: 8px;
+  height: 8px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: .45;
+  transform: rotate(45deg);
+  flex-shrink: 0;
+  margin-right: 3px;
+}
+.float-update-history-card[open] .float-update-history-chevron { transform: rotate(225deg); }
+.float-update-history-card[open] .float-update-items {
+  border-top: 1px solid var(--c-panel-border);
+  margin-top: 15px;
+  padding-top: 17px;
+}
+@media (max-height: 550px) {
+  .float-update-dialog { max-height: 90dvh; padding: 16px; gap: 10px; }
+  .float-update-heading { padding-bottom: 9px; gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .float-update-overlay, .float-update-dialog { animation: none; }
+}

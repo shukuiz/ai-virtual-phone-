@@ -15,6 +15,7 @@ import { RegexManager } from "./settings/regex-manager";
 import { DataManagement } from "./settings/data-management";
 import { UserIdentitySettings } from "./settings/user-identity";
 import { AboutDeclaration } from "./settings/about-declaration";
+import { UpdateHistory } from "./update-announcement";
 import { KeepAliveDisplaySettings } from "./settings/keep-alive-display-settings";
 import { CacheSettings } from "./settings/cache-settings";
 import { BindingManager } from "./settings/binding-manager";
@@ -61,6 +62,7 @@ type SubPage =
     | "agentComputer"
     | "moderation"
     | "keepAlive"
+    | "updates"
     | "about";
 
 const SETTINGS_MENU = [
@@ -78,6 +80,7 @@ const SETTINGS_MENU = [
     { id: "toolbox", icon: Wrench, label: "聊天工具箱", desc: "外部工具调用", iconColor: BINDING_ACCENTS.voice , glass: "toolbox" },
     { id: "agentComputer", icon: Laptop, label: "角色电脑", desc: "云端小电脑（自部署）", iconColor: BINDING_ACCENTS.memory , glass: "agent-computer" },
     { id: "identity", icon: UserCircle, label: "用户身份", desc: "个人信息", iconColor: BINDING_ACCENTS.identity , glass: "identity" },
+    { id: "updates", icon: FileText, label: "更新日志", desc: "Float 更新日记", iconColor: BINDING_ACCENTS.memory, glass: "" },
     { id: "about", icon: Info, label: "关于与声明", desc: "版本与协议", iconColor: BINDING_ACCENTS.memory , glass: "about" },
 ] as const;
 
@@ -337,6 +340,8 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                 return <UserIdentitySettings />;
             case "keepAlive":
                 return <KeepAliveDisplaySettings />;
+            case "updates":
+                return <UpdateHistory />;
             case "about":
                 return <AboutDeclaration />;
             default:
@@ -535,7 +540,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         <CardGrid
                             label="User"
                             labelClassName="settings-menu-section-title"
-                            items={SETTINGS_MENU.filter(item => ["identity", "about"].includes(item.id)).map(makeCardItem)}
+                            items={SETTINGS_MENU.filter(item => ["identity", "about", "updates"].includes(item.id)).map(makeCardItem)}
                         />
                         {floatingDockSheetOpen && (
                             <div className="modal-overlay modal-overlay-bottom" data-ui="modal" onClick={() => setFloatingDockSheetOpen(false)}>
