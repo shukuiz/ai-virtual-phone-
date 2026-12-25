@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, createContext, type CSSProperties, type ReactNode } from "react";
-import { Activity, Check, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, Link2, Loader2, LogOut, MessageSquare, Mic, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
+import { Heart, Activity, Check, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, Link2, Loader2, LogOut, MessageSquare, Mic, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
 import { ConfirmDialog } from "./ui/modal";
 import { useAccount } from "@/lib/account-context";
 import { isSelfHostedModeEnabled } from "@/lib/self-hosting";
@@ -14,7 +14,9 @@ import { WorldBookManager } from "./settings/worldbook-manager";
 import { RegexManager } from "./settings/regex-manager";
 import { DataManagement } from "./settings/data-management";
 import { UserIdentitySettings } from "./settings/user-identity";
+import { InviteSettings } from "./float-invites";
 import { AboutDeclaration } from "./settings/about-declaration";
+import { Credits } from "./settings/credits";
 import { UpdateHistory } from "./update-announcement";
 import { KeepAliveDisplaySettings } from "./settings/keep-alive-display-settings";
 import { CacheSettings } from "./settings/cache-settings";
@@ -62,6 +64,7 @@ type SubPage =
     | "agentComputer"
     | "moderation"
     | "keepAlive"
+    | "credits"
     | "updates"
     | "about";
 
@@ -80,6 +83,7 @@ const SETTINGS_MENU = [
     { id: "toolbox", icon: Wrench, label: "聊天工具箱", desc: "外部工具调用", iconColor: BINDING_ACCENTS.voice , glass: "toolbox" },
     { id: "agentComputer", icon: Laptop, label: "角色电脑", desc: "云端小电脑（自部署）", iconColor: BINDING_ACCENTS.memory , glass: "agent-computer" },
     { id: "identity", icon: UserCircle, label: "用户身份", desc: "个人信息", iconColor: BINDING_ACCENTS.identity , glass: "identity" },
+    { id: "credits", icon: Heart, label: "特别鸣谢", desc: "谢谢一路相伴的创作者", iconColor: BINDING_ACCENTS.memory, glass: "" },
     { id: "updates", icon: FileText, label: "更新日志", desc: "Float 更新日记", iconColor: BINDING_ACCENTS.memory, glass: "" },
     { id: "about", icon: Info, label: "关于与声明", desc: "版本与协议", iconColor: BINDING_ACCENTS.memory , glass: "about" },
 ] as const;
@@ -340,6 +344,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                 return <UserIdentitySettings />;
             case "keepAlive":
                 return <KeepAliveDisplaySettings />;
+            case "credits": return <Credits />;
             case "updates":
                 return <UpdateHistory />;
             case "about":
@@ -476,6 +481,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                 </span>
                             </div>
                         </div>
+                        <InviteSettings />
                         {isAdmin ? (
                             <div className="settings-moderation-section">
                                 <h3 className="settings-menu-section-title">Moderation</h3>
@@ -484,7 +490,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                         <GlassIcon name="moderation" />
                                     </span>
                                     <div className="card-featured-body">
-                                        <div className="card-featured-label">管理中心</div>
+                                        <div className="card-featured-label">内容管理中心</div>
                                         <div className="card-featured-desc">举报队列、应用审核与用户封禁</div>
                                     </div>
                                     <ChevronRight size={18} className="settings-account-chevron" />
@@ -540,7 +546,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         <CardGrid
                             label="User"
                             labelClassName="settings-menu-section-title"
-                            items={SETTINGS_MENU.filter(item => ["identity", "about", "updates"].includes(item.id)).map(makeCardItem)}
+                            items={SETTINGS_MENU.filter(item => ["identity", "about", "updates", "credits"].includes(item.id)).map(makeCardItem)}
                         />
                         {floatingDockSheetOpen && (
                             <div className="modal-overlay modal-overlay-bottom" data-ui="modal" onClick={() => setFloatingDockSheetOpen(false)}>

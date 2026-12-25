@@ -687,7 +687,7 @@ export async function importResourceHubFile(
             // 不经过这里。留个明确的兜底，免得以后有人直接调进来静默什么都不做。
             throw new Error("预设条目需要先选择目标预设与位置");
         case "mixology": {
-            const { importMixRecipePack, mixTrustedMechanismNames, parseMixMaterialsFromJson, parseMixMaterialsFromPng, parseMixRecipeFile } = await import("./mixology/transfer");
+            const { importMixRecipePack, mixTrustedMechanismNames, readMixMaterialsFromJson, readMixMaterialsFromPng, parseMixRecipeFile } = await import("./mixology/transfer");
             const { loadMixCabinet, saveMixMaterial, MIX_CABINET_UPDATED_EVENT } = await import("./mixology/storage");
             const { MIX_KIND_LABELS } = await import("./mixology/types");
             // 信任模式机括与聊天插件同权限：集市来的必然是陌生人写的代码，落库前必须问过
@@ -699,7 +699,7 @@ export async function importResourceHubFile(
             };
             let materials;
             if (lower.endsWith(".png")) {
-                materials = parseMixMaterialsFromPng(await fetchResourceHubBinary(source, path));
+                materials = await readMixMaterialsFromPng(await fetchResourceHubBinary(source, path));
             } else {
                 const text = await fetchResourceHubText(source, path);
                 // 配方文件（整杯打包）：配方与材料一起落库，规矩同下
@@ -708,7 +708,7 @@ export async function importResourceHubFile(
                     await gateTrusted(pack.materials);
                     return importMixRecipePack(pack, options?.authorName);
                 }
-                materials = parseMixMaterialsFromJson(text);
+                materials = await readMixMaterialsFromJson(text);
             }
             if (!materials.length) throw new Error("没有解析到特调材料，请确认文件是独家特调导出的 JSON 或 PNG");
             await gateTrusted(materials);

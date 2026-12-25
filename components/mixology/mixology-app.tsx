@@ -57,7 +57,7 @@ import {
 } from "@/lib/mixology/types";
 import { fetchCurrentAccount } from "@/lib/account-client";
 import { MixHallGoneError, shareHallMaterial, shareHallRecipe, updateHallMaterial, updateHallRecipe } from "@/lib/mixology/hall-client";
-import { exportMixMaterial, exportMixMaterialPng, exportMixRecipeFile, importMixRecipePack, mixTrustedMechanismNames, parseMixMaterialsFromJson, parseMixMaterialsFromPng, parseMixRecipeFile } from "@/lib/mixology/transfer";
+import { exportMixMaterial, exportMixMaterialPng, exportMixRecipeFile, importMixRecipePack, mixTrustedMechanismNames, readMixMaterialsFromJson, readMixMaterialsFromPng, parseMixRecipeFile } from "@/lib/mixology/transfer";
 import { MixGuideToggle, MixMaterialEditor, readCoverFile } from "./mixology-editor";
 import { MixAppCssSheet } from "./app-css-sheet";
 import { MixSettingsSheet } from "./settings-sheet";
@@ -393,8 +393,8 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
         try {
             const isPng = file.type === "image/png" || /\.png$/i.test(file.name);
             const materials = isPng
-                ? parseMixMaterialsFromPng(await file.arrayBuffer())
-                : parseMixMaterialsFromJson(/\.m?js$/i.test(file.name)
+                ? await readMixMaterialsFromPng(await file.arrayBuffer())
+                : await readMixMaterialsFromJson(/\.m?js$/i.test(file.name)
                     ? JSON.stringify({ name: file.name.replace(/\.m?js$/i, ""), script: await file.text() })
                     : await file.text());
             // 一件都认不出时解析函数自己会抛错，所以走到这里 materials 一定非空
@@ -467,8 +467,8 @@ export function MixologyApp({ onClose }: { onClose: () => void }) {
                 }
             }
             const materials = isPng
-                ? parseMixMaterialsFromPng(await file.arrayBuffer())
-                : parseMixMaterialsFromJson(await file.text());
+                ? await readMixMaterialsFromPng(await file.arrayBuffer())
+                : await readMixMaterialsFromJson(await file.text());
             const finish = () => {
                 materials.forEach(saveMixMaterial);
                 refresh();

@@ -860,7 +860,7 @@ export function MixMaterialEditor({ kind, initial, onSave, onCancel, guideOpen }
                                 if (!file) return;
                                 try {
                                     const io = await import("@/lib/mixology/transfer");
-                                    const cards = /\.png$/i.test(file.name) ? io.parseMixMaterialsFromPng(await file.arrayBuffer()) : io.parseMixMaterialsFromJson(await file.text());
+                                    const cards = /\.png$/i.test(file.name) ? await io.readMixMaterialsFromPng(await file.arrayBuffer()) : await io.readMixMaterialsFromJson(await file.text());
                                     const card = cards.find(c => c.kind === "character");
                                     if (card?.kind !== "character" || !card.cardRules?.length) throw new Error("没有找到内嵌显示正则");
                                     setCardRules(card.cardRules);

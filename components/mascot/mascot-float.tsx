@@ -70,11 +70,11 @@ function isHiddenMascotPlaceholder(msg: MascotMsg): boolean {
 
 async function importMascotResult(raw:string){
   try {
-    const {parseMixRecipeFile,parseMixMaterialsFromJson,importMixRecipePack,mixTrustedMechanismNames}=await import("@/lib/mixology/transfer");
+    const {parseMixRecipeFile,readMixMaterialsFromJson,importMixRecipePack,mixTrustedMechanismNames}=await import("@/lib/mixology/transfer");
     const {saveMixMaterial,MIX_CABINET_UPDATED_EVENT}=await import("@/lib/mixology/storage");
     const {createMixId}=await import("@/lib/mixology/types");
     const pack=parseMixRecipeFile(raw);
-    const items=pack?.materials??parseMixMaterialsFromJson(raw);
+    const items=pack?.materials??await readMixMaterialsFromJson(raw);
     if(mixTrustedMechanismNames(items).length)throw Error("含信任模式代码，请从酒柜文件导入并审核。");
     if(!window.confirm("导入到独家特调？"+[pack?.recipe.name,...items.map(m=>m.name)].filter(Boolean).join("、")))return;
     if(pack)importMixRecipePack(pack);

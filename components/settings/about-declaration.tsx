@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Info, ShieldAlert, Github } from "lucide-react";
 import { typeset } from "@/lib/cjk-typeset";
 
@@ -9,6 +10,15 @@ const DEPLOY_TEXT = typeset("本项目仅供个人及亲友使用，GitHub 仓�
 const REPO_URL = typeset("https://github.com/xiaolongbao0709/ai-virtual-phone");
 
 export function AboutDeclaration() {
+    const [identity, setIdentity] = useState("");
+    async function identify() {
+        try {
+            const response = await fetch("/api/material-access", { cache: "no-store" });
+            const result = await response.json();
+            if (!response.ok || !result.id) throw new Error();
+            setIdentity(result.id);
+        } catch { setIdentity("暂时无法获取，请联网后重试。"); }
+    }
     return (
         <div className="flex flex-col gap-5 h-full">
             <p className="card-section-label m-0 mx-2">免责声明</p>
@@ -32,6 +42,10 @@ export function AboutDeclaration() {
             </div>
 
             <p className="card-section-label m-0 mx-2">相关信息</p>
+            <div className="g-card">
+                <button type="button" onClick={identify}>查看授权 ID</button>
+                {identity && <p style={{ overflowWrap: "anywhere", userSelect: "text", WebkitUserSelect: "text" }}>{identity}</p>}
+            </div>
 
             <div className="g-card">
                 <div className="flex items-start gap-3">

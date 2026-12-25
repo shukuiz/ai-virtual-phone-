@@ -40,7 +40,7 @@ npm run dev
 NEXT_PUBLIC_SELF_HOSTED_MODE=true
 ```
 
-这个模式跳过账号/激活码门禁，用本地单机账号直接进入，适合个人使用。其余环境变量全部可选，功能按需启用（见下表）。
+这个模式使用浏览器身份。两种模式都需要先完成下方「部署者权限配置」和站点 Supabase 配置。
 
 ## 首次使用
 
@@ -268,3 +268,25 @@ npm run check:push # 校验个人云部署包
 ## 备注
 
 `NEXT_PUBLIC_*` 变量会打包进浏览器代码、完全公开。不要把 Supabase `service_role`、后台管理密钥、第三方 API 私钥写进任何 `NEXT_PUBLIC_*` 变量。
+
+### Float 特别鸣谢
+
+感谢 [原作](https://github.com/xiaolongbao0709/ai-virtual-phone) 与 [上游更新](https://github.com/Siyuan-Deng/ai-virtual-phone)。
+世界树分支、记忆隔离及小卷分段编辑和 AI 粘贴参考了 [fallen0930 的 dev 分支](https://github.com/fallen0930/ai-virtual-phone/tree/dev)。
+颜文字来自 [kaomoji-data](https://github.com/kaomojikan/kaomoji-data)（MIT），PDF 预览使用 [PDF.js](https://github.com/mozilla/pdf.js)（Apache-2.0）。其他许可、字体和插画署名见 [NOTICE](NOTICE)。
+
+### 部署者权限配置
+
+1. 两种模式均在服务端设置 SUPABASE_URL、SUPABASE_SERVICE_ROLE_KEY，在同一站点库执行 [float-invites.sql](docs/float-invites.sql)。请用独立站点库，勿把密钥放入 NEXT_PUBLIC_。预览建议使用测试库。
+2. 单机版在正式域名的激活页展开「查看授权 ID」，把自己的 device_ 开头的完整 ID 填入服务端 FLOAT_ADMIN_DEVICES，重新部署一次，点重新验证。多个管理员用英文逗号分隔。只复制 ID，切勿分享 Cookie。Safari 与主屏版可能不同，请在实际使用的入口操作。清除 Cookie、换域名、换浏览器或 Cookie 到期（一年）需要重新授权。
+3. 账号版先执行账号和管理角色建表脚本，用已有 active 管理员账号（app_users.role = admin）。新站没有账号时，在 SQL Editor 运行下方语句取得首张全站码，注册后在 app_users 核对自己的 id 并将 role 改为 admin。旧账号首次登录后也需兑换全站码，旧版注册激活码及 FLOAT_MATERIAL_MEMBERS 名单不再生效。
+
+```sql
+with seed as (select 'SITE-' || upper(replace(gen_random_uuid()::text,'-','')) as code),
+added as (insert into public.float_invites(digest,kind,hint,expires_at)
+select encode(sha256(convert_to(code,'UTF8')),'hex'),'site',right(code,6),now()+interval '1 day' from seed returning id)
+select code from seed,added;
+```
+
+4. 设置 → 管理中心 · 邀请码，选全站或酒馆卡，生成后立即复制。期限只限制兑换，激活后一直有效直到撤销。普通用户在设置 → 授权码激活输入酒馆卡码。管理员首次导入确认，受邀者每次确认。
+5. 撤销全站码会暂停该身份的访问，重新激活全站后原有酒馆卡授权恢复。如需永久取消两项，请分别撤销。桌面每分钟及返回前台时复核，无法联网验证时暂停使用。不会删除本机数据。授权仅控制本部署，无法收回已下载的内容或限制独立部署。
