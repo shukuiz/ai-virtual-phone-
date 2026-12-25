@@ -28,7 +28,6 @@ import {
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "@/lib/chat-asset-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
-import { incrementEventCounter } from "@/lib/memory-storage";
 import { maybeRunSummarization } from "@/lib/memory-summarizer";
 import { resolveUserIdentity } from "@/lib/settings-storage";
 import { Toggle } from "@/components/ui/form";
@@ -1163,7 +1162,6 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
   }
 
   function touchCharacterMemory(character: Character) {
-    incrementEventCounter(character.id);
     maybeRunSummarization(character.id, character.name)
       .catch(err => console.warn("[Xiaohongshu] Summarization check failed:", err));
   }

@@ -318,6 +318,7 @@ async function buildStoryPromptMessages(
   const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "story", {
     userName: userMacroName,
     history: historyMessages,
+    bridgeScene: "story",
   });
 
   const [memories, coreMemories] = await Promise.all([

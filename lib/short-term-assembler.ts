@@ -1,3 +1,4 @@
+import { bridgeItems } from "./scene-bridge";
 // lib/short-term-assembler.ts
 // Reads native app data (chat messages, moments posts/comments) and provides
 // a unified timeline. Replaces the old ShortTermEvent IndexedDB approach.
@@ -1013,6 +1014,7 @@ export function prepareShortTermContext(
         /** 分应用截断量按哪个应用算。默认就是 appId；只有少数功能（比如阅读批注
          *  借用 chat 的装配方式）需要和装配用的 appId 分开。 */
         budgetAppId?: string;
+        bridgeScene?: import("./scene-memory").Scene;
     },
 ): {
     recentBlocks: RecentBlock[];
@@ -1032,8 +1034,16 @@ export function prepareShortTermContext(
     const memConfig = loadMemoryConfig();
     timeline = filterTimelineByAllowedSources(timeline, memConfig.shortTermAllowedSources);
 
-    // Activation context: full timeline for keyword matching (not truncated)
+    const scene = options?.bridgeScene;
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
+    const sync = scene && memConfig.bridgeEnabled !== false;
+    const bridge = sync ? bridgeItems(characterId, scene, memConfig, timeline) : [];
+    if (sync) {
+        timeline = timeline.filter(e => e.sourceDetail !== "direct" && e.sourceDetail !== "story"
+            && !(e.sourceDetail === "chat_offline" && !e.groupSessionId));
+    }
+
+
     const budget = resolveShortTermTokenBudget(memConfig, options?.budgetAppId ?? appId);
     const currentTag = getFeatureTag(appId);
     const history = options?.history?.length
@@ -1266,6 +1276,10 @@ export function prepareShortTermContext(
         });
     }
 
+    if (bridge.length) {
+        unifiedRecentItems.push(...bridge);
+        unifiedRecentItems.sort((a,b) => a.timestamp.localeCompare(b.timestamp));
+    }
     return { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems };
 }
 

@@ -36,7 +36,7 @@ import {
     resolveUserIdentity,
 } from "./settings-storage";
 import type { PresetConfig, ApiConfig } from "./settings-types";
-import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
+import { loadMemoryConfig } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
 import { maybeRunSummarization } from "./memory-summarizer";
@@ -366,7 +366,6 @@ async function triggerAIPost(characterId: string): Promise<void> {
         }
 
         // Increment event counter for auto-summarization (native data read at summarization time)
-        incrementEventCounter(characterId);
         maybeRunSummarization(characterId, character.name)
             .catch(err => console.warn("[Moments] Summarization check failed:", err));
 
@@ -840,7 +839,6 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
     }
 
     // Increment event counter for auto-summarization (native data read at summarization time)
-    incrementEventCounter(character.id);
     maybeRunSummarization(character.id, character.name)
         .catch(err => console.warn("[Moments] Summarization check failed:", err));
 
@@ -1046,7 +1044,6 @@ async function triggerCharacterReply(
         dispatchMomentsUpdated();
 
         // Increment event counter for auto-summarization
-        incrementEventCounter(characterId);
         maybeRunSummarization(characterId, character.name)
             .catch(err => console.warn("[Moments] Summarization check failed:", err));
     }

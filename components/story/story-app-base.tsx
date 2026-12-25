@@ -44,7 +44,7 @@ import { isStoryUserThoughtButtonShown, isStoryUserThoughtEnabled, isStoryUserTh
 import { addMoment } from "@/lib/moment-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { maybeRunSummarization } from "@/lib/memory-summarizer";
-import { getLastSummarizedTimestamp, incrementEventCounter } from "@/lib/memory-storage";
+import { getLastSummarizedTimestamp } from "@/lib/memory-storage";
 import { resolveUserIdentity } from "@/lib/settings-storage";
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "@/lib/chat-asset-storage";
 import { getThemeAssetDataUrl, saveThemeAssetFromBlob } from "@/lib/theme-storage";
@@ -297,7 +297,7 @@ async function shrinkStoryBackground(file: File): Promise<Blob> {
 function storyMemoryMarkers(): Map<string, string> {
   const markers = new Map<string, string>();
   for (const character of loadCharacters()) {
-    const timestamp = getLastSummarizedTimestamp(character.id);
+    const timestamp = getLastSummarizedTimestamp(character.id + "/story") ?? getLastSummarizedTimestamp(character.id);
     if (timestamp) markers.set(timestamp, character.id);
   }
   return markers;
@@ -1331,8 +1331,6 @@ export function StoryApp({ onClose, onNotice }: StoryAppProps) {
       if (storyCharacter && !extra) {
         void (async () => {
           try {
-            incrementEventCounter(characterId);
-            incrementEventCounter(characterId);
             await maybeRunSummarization(characterId, storyCharacter.name);
           } catch (err) {
             console.warn("[StoryApp] Memory counter/summarization failed:", err);
