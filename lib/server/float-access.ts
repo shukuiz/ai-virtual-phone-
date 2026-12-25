@@ -13,14 +13,14 @@ export async function digest(value:string) {
 // float_invites paths used by material-access are translated.
 async function neonQuery(query:string, params:unknown[] = []) {
   const url = (process.env.FLOAT_DATABASE_URL || "").trim();
-  const host = new URL(url).host.replace(/^[^.]+/, "api");
+  const host = new URL(url).host.replace("-pooler", "");
   const response = await fetch(`https://${host}/sql`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Neon-Connection-String": url },
     body: JSON.stringify({ query, params }),
     cache: "no-store",
   });
-  if (!response.ok) throw new Error("授权服务未就绪，请检查数据库配置。");
+  if (!response.ok) { console.error("float neon query failed", response.status, (await response.text()).slice(0, 300)); throw new Error("授权服务未就绪，请检查数据库配置。"); }
   const data = await response.json() as { rows?: Record<string,unknown>[] };
   return data.rows ?? [];
 }
