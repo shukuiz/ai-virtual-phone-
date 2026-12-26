@@ -151,6 +151,7 @@ const PRIMARY_DATA_MODULES: DataModuleDefinition[] = [
       {
         type: "kv",
         label: "桌面与主题配置",
+        prefixes: ["float.caption.", "float.sticker."],
         keys: [
           "ai_phone_icon_layout_v1",
           "ai_phone_icon_layout_v2",

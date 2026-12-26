@@ -72,7 +72,9 @@ import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
 import { maybeRunSummarization } from "./memory-summarizer";
 import { prepareShortTermContext, prepareGroupShortTermContext } from "./short-term-assembler";
 import { parseActionTags, dispatchActions } from "./action-parser";
-import { getCustomStickerExample, loadCustomStickers } from "./custom-sticker-storage";
+import { loadCustomStickers } from "./custom-sticker-storage";
+import { recall } from "./reaction-recall";
+import reactionFaces from "@/data/kaomoji.json";
 import { formatCustomAppChatDirectivesForPrompt } from "./custom-app-chat-directives";
 import { findEnabledToolForSchema, getEnabledTools } from "./tool-storage";
 import { formatToolsForPrompt, formatGroupToolsForPrompt, formatToolSchema } from "./tool-prompt";
@@ -435,19 +437,10 @@ async function buildGroupChatPromptMessages(
     );
     if (config.enableImageRecognition) {
         for (const msg of promptHistory) {
-            await prepareVisionPromptImageMessage(msg);
+            await prepareVisionPromptImageMessage(msg, msg === promptHistory.at(-1) ? config : undefined);
         }
     }
 
-    const stickerRows = members.map(m => {
-        const names = loadCustomStickers(m.character.id).map(sticker => sticker.name).filter(Boolean);
-        return `${m.character.name}：${names.length > 0 ? names.join("，") : "无"}`;
-    });
-    const hasAnySticker = stickerRows.some(row => !row.endsWith("：无"));
-    const allStickerNames = hasAnySticker
-        ? `每个角色只能使用自己名下的表情包：\n${stickerRows.join("\n")}`
-        : "无可用表情包，该功能不可用";
-    const firstExample = members.map(m => getCustomStickerExample(m.character.id)).find(Boolean) || "";
     const [musicLocal, musicCloud] = await Promise.all([buildMusicLocalMacro(), buildMusicCloudMacro()]);
     const activeMemberSchedules = members
         .map(m => ({ name: m.character.name, schedule: m.currentSchedule?.trim() || "" }))
@@ -502,8 +495,8 @@ async function buildGroupChatPromptMessages(
         memberNames: memberNames.join("、"),
         worldBookActivationContext: wbActivationContext,
         unifiedRecentItems,
-        customStickerNames: allStickerNames,
-        customStickerExample: firstExample,
+        customStickerNames: "仅限本轮末尾提供的可选表情包，未提供则不可用",
+        customStickerExample: "",
         quickReactions: formatQuickReactionsForPrompt(session),
         musicLocal,
         musicCloud,
@@ -527,6 +520,12 @@ async function buildGroupChatPromptMessages(
         offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
         nativeToolHistory: usesNativeActions,
     });
+    if (promptProfile?.output !== "plain_text" && promptProfile?.output !== "json") {
+        const recent = promptHistory.slice(-6).map(msg => msg.mediaType === "sticker" ? msg.mediaData?.label || "" : msg.content || "");
+        const candidates = recall(recent.slice(-1).join(""), recent.slice(0,-1).join("\n"),
+            members.flatMap(m => loadCustomStickers(m.character.id).map(s => ({owner:m.character.name, name:s.name}))), reactionFaces);
+        if (candidates) llmMessages.push({role:"system", content:candidates});
+    }
     if (promptProfile?.output === "plain_text") {
         llmMessages.push({
             role: "system",

@@ -11,6 +11,7 @@ import {
     isAnimatedImageBlob,
     checkAnimatedAssetSize,
 } from "./theme-storage";
+import { preferences } from "./reaction-recall";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 
 const PACKS_KEY = "ai_phone_sticker_packs_v1";
@@ -22,6 +23,7 @@ const STICKER_MAX_SIZE = 200; // px
 // ── Types ──
 
 export interface StickerItem {
+    fingerprint?: string;
     id: string;
     name: string;       // name used in [表情包:name]
     assetId: string;    // IndexedDB asset ID (empty when using externalUrl)
@@ -143,7 +145,7 @@ export function updateStickerPackInfo(packId: string, info: { name?: string; not
 // ── Sticker items within a pack ──
 
 /** GIF 原样保留(不经 canvas 重编码,避免动图变静帧);其余图片走压缩。 */
-export async function addStickerToPack(packId: string, name: string, imageBlob: Blob): Promise<StickerItem | null> {
+export async function addStickerToPack(packId: string, name: string, imageBlob: Blob, fingerprint?: string): Promise<StickerItem | null> {
     const packs = readPacks();
     const pack = packs.find(p => p.id === packId);
     if (!pack) return null;
@@ -152,6 +154,7 @@ export async function addStickerToPack(packId: string, name: string, imageBlob: 
     const item: StickerItem = {
         id: `stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         name,
+        fingerprint,
         assetId,
     };
     pack.stickers.push(item);
@@ -294,13 +297,20 @@ export function loadCustomStickers(characterId: string): StickerItem[] {
 export function getCustomStickerNames(characterId: string): string {
     const stickers = loadCustomStickers(characterId);
     if (stickers.length === 0) return "无可用表情包，该功能不可用";
-    return stickers.map(s => s.name).join("，");
+    const limits=preferences();
+    const encoder=new TextEncoder();
+    const names:string[]=[];
+    for(const sticker of stickers){
+        if(names.length>=limits.stickers)break;
+        if(encoder.encode([...names,sticker.name].join("，")).length<=limits.budget)names.push(sticker.name);
+    }
+    return names.join("，");
 }
 
 /** Get first sticker formatted as [表情包:name], or empty string. */
 export function getCustomStickerExample(characterId: string): string {
     const stickers = loadCustomStickers(characterId);
-    if (stickers.length === 0) return "";
+    if (!stickers.length || !preferences().stickers || new TextEncoder().encode(stickers[0].name).length > preferences().budget) return "";
     return `[表情包:${stickers[0].name}]`;
 }
 

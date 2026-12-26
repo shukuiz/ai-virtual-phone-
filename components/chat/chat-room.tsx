@@ -8,7 +8,7 @@ import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
 import { parseAIResponse, type ParsedMessagePart } from "@/lib/rich-message-parser";
 import { isKnownStickerLabel } from "@/lib/sticker-data";
 import { translateReasoningText } from "@/lib/reasoning-translate";
-import { MessageBubble, MediaDetailModal, prewarmStickerCache, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
+import { MessageBubble, MediaDetailModal, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, LocationInputModal, SystemInstructionModal } from "./rich-input-modals";
 import { EmojiGlyph, EmojiPanel, StickerPanel } from "./emoji-panel";
@@ -1093,6 +1093,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
 
             {showStickerPanel && (
                 <StickerPanel
+                    onFace={face=>appendText(face,{focus:false})}
                     onSend={onSendSticker}
                     characterId={characterId}
                     characterIds={stickerCharacterIds}
@@ -2360,22 +2361,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         setEditingOfflineContent("");
         setOfflineTurns(loadChatOfflineTurns(session.id));
 
-        // Prewarm sticker cache for all relevant characters, then load messages
+        // Visible bubbles resolve their own sticker assets on demand.
         const allMsgs = loadChatMessages(session.id);
         const msgs = allMsgs.length > INITIAL_LOAD ? allMsgs.slice(-INITIAL_LOAD) : allMsgs;
         const nextHasMore = allMsgs.length > INITIAL_LOAD;
         hasMoreRef.current = nextHasMore;
         setHasMore(nextHasMore);
-        const charIds = session.isGroup && session.participantIds
-            ? session.participantIds
-            : [session.contactId];
-        Promise.all(charIds.map(id => prewarmStickerCache(id))).then(() => {
-            setStickerReady(true);
-            needsInitialScrollRef.current = true;
-            prevMsgCountRef.current = 0;
-            visibleMessagesRef.current = msgs;
-            setMessages(msgs);
-        });
+        setStickerReady(true);
+        needsInitialScrollRef.current = true;
+        prevMsgCountRef.current = 0;
+        visibleMessagesRef.current = msgs;
+        setMessages(msgs);
 
         // If a background generation is still in progress, show loading indicator.
         // Old or expired locks are cleared so the room cannot stay frozen forever.
@@ -6690,7 +6686,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         onSendText: fanwaiMode ? (text: string) => handleFanwaiSend(text) : handleSendText,
         onStopGeneration: fanwaiMode ? stopFanwaiGeneration : clearStuckGeneration,
         onTriggerAIResponse: handleTriggerButton,
-        onSendSticker: (name: string, url?: string) => { setShowStickerPanel(false); sendRichMessage("sticker", { label: name, stickerUrl: url }); },
+        onSendSticker: (name: string, url?: string) => { sendRichMessage("sticker", { label: name, stickerUrl: url }); },
     });
     const rowEvents = useChatEvents({handleMessagePointerDown, handleMessagePointerUp, handleMessagePointerCancel, openMessageContextMenu, openReactionPicker, handleCharAvatarTap, sendRichMessage, handleMusicCardPlay});
 
