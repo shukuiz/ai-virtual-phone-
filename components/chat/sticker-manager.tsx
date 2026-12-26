@@ -20,7 +20,7 @@ import {
     removeStickerFromPack,
     getPackAssignments,
     togglePackAssignment,
-    resolvePackStickerMap,
+    resolvePackStickerMap,resolveCustomStickerUrl,
     getCharacterPackIds,
     type StickerItem,
     type StickerPack,
@@ -29,6 +29,12 @@ import { loadChatContacts } from "@/lib/chat-storage";
 import { PageShell } from "@/components/ui/page-shell";
 import { ConfirmDialog } from "@/components/ui/modal";
 
+function Cover({pack,color}:{pack:StickerPack;color:string}){
+ const item=pack.stickers.find(x=>x.id===pack.cover)||pack.stickers[0];
+ const [url,set]=useState("");
+ useEffect(()=>{let active=true;set(item?.externalUrl||"");if(item?.assetId)void resolveCustomStickerUrl(item.assetId).then(u=>{if(active&&u)set(u)}).catch(()=>{});return()=>{active=false}},[item]);
+ return url?<img className="w-12 h-12 object-contain" alt="" loading="lazy" referrerPolicy="no-referrer" src={url}/>:<Sticker size={24} className={color}/>
+}
 export function StickerManager({ onBack }: { onBack: () => void }) {
     const contactIds = new Set(loadChatContacts().map(c => c.characterId));
     const characters = loadCharacters().filter(c => contactIds.has(c.id));
@@ -82,7 +88,7 @@ export function StickerManager({ onBack }: { onBack: () => void }) {
                                 style={{ boxShadow: "0 8px 24px rgba(0,0,0,0.025), inset 0 1px 0 rgba(255,255,255,0.4)" }}
                             >
                                 <div className={`w-[48px] h-[48px] rounded-2xl bg-gradient-to-br ${bgGrad} flex items-center justify-center shrink-0 shadow-inner`}>
-                                    <Sticker size={24} className={textColor} />
+                                    <Cover pack={pack} color={textColor}/>
                                 </div>
                                 
                                 <div className="flex flex-col w-full gap-0.5">

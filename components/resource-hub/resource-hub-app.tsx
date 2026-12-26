@@ -773,7 +773,7 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
         <button key={entry.path} className="rh-entry" onClick={() => { setActiveEntry(entry); setSelectedFile(entry.files[0] ?? null); }}>
             {entry.images.length > 0 ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <HubPreview source={source} path={entry.images[0]} version={entry.updatedAt} small />
+                <HubPreview source={source} path={entry.images[0]} version={entry.updatedAt ?? undefined} small />
             ) : (
                 <span className="rh-entry-thumb rh-entry-thumb-blank">📄</span>
             )}
@@ -1087,7 +1087,7 @@ export function ResourceHubApp({ onClose, onNotice }: { onClose: () => void; onN
                                             onClick={e => { e.stopPropagation(); setPreviewImage(url); }}
                                         >
                                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                                            <HubPreview source={source} path={img} version={activeEntry.updatedAt} />
+                                            <HubPreview source={source} path={img} version={activeEntry.updatedAt ?? undefined} />
                                         </div>
                                     );
                                 })}

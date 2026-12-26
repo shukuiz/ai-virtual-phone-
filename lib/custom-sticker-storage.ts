@@ -11,6 +11,7 @@ import {
     isAnimatedImageBlob,
     checkAnimatedAssetSize,
 } from "./theme-storage";
+import { preferences, allowed, type Access } from "./reaction-recall";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 
 const PACKS_KEY = "ai_phone_sticker_packs_v1";
@@ -22,6 +23,9 @@ const STICKER_MAX_SIZE = 200; // px
 // ── Types ──
 
 export interface StickerItem {
+    fingerprint?: string;
+    tags?: string;
+    sourceId?: string;
     id: string;
     name: string;       // name used in [表情包:name]
     assetId: string;    // IndexedDB asset ID (empty when using externalUrl)
@@ -29,6 +33,10 @@ export interface StickerItem {
 }
 
 export interface StickerPack {
+    access?: Access;
+    noLearn?: boolean;
+    learnedBy?: string;
+    cover?: string;
     id: string;
     name: string;
     /** Optional note for the whole pack. Missing on legacy data. */
@@ -50,7 +58,7 @@ function readPacks(): StickerPack[] {
     } catch { return []; }
 }
 
-function writePacks(packs: StickerPack[]): void {
+export function writePacks(packs: StickerPack[]): void {
     if (typeof window === "undefined") return;
     kvSet(PACKS_KEY, JSON.stringify(packs));
 }
@@ -110,7 +118,7 @@ export async function deleteStickerPack(packId: string): Promise<void> {
     writePacks(packs);
     // Remove all sticker assets
     for (const s of removed.stickers) {
-        await deleteThemeAsset(s.assetId);
+        if(s.assetId && !packs.some(p=>p.stickers.some(x=>x.assetId===s.assetId))) await deleteThemeAsset(s.assetId);
     }
     // Remove assignments
     const assignments = readAssignments();
@@ -143,7 +151,7 @@ export function updateStickerPackInfo(packId: string, info: { name?: string; not
 // ── Sticker items within a pack ──
 
 /** GIF 原样保留(不经 canvas 重编码,避免动图变静帧);其余图片走压缩。 */
-export async function addStickerToPack(packId: string, name: string, imageBlob: Blob): Promise<StickerItem | null> {
+export async function addStickerToPack(packId: string, name: string, imageBlob: Blob, fingerprint?: string): Promise<StickerItem | null> {
     const packs = readPacks();
     const pack = packs.find(p => p.id === packId);
     if (!pack) return null;
@@ -152,6 +160,7 @@ export async function addStickerToPack(packId: string, name: string, imageBlob: 
     const item: StickerItem = {
         id: `stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         name,
+        fingerprint,
         assetId,
     };
     pack.stickers.push(item);
@@ -232,7 +241,7 @@ export async function removeStickerFromPack(packId: string, stickerId: string): 
     if (idx === -1) return;
     const [removed] = pack.stickers.splice(idx, 1);
     writePacks(packs);
-    if (removed.assetId) await deleteThemeAsset(removed.assetId);
+    if (removed.assetId && !packs.some(p=>p.stickers.some(x=>x.assetId===removed.assetId))) await deleteThemeAsset(removed.assetId);
 }
 
 // ── Pack ↔ Character assignments ──
@@ -243,6 +252,9 @@ export function getPackAssignments(packId: string): string[] {
 
 export function togglePackAssignment(packId: string, characterId: string): void {
     const map = readAssignments();
+    const packs=readPacks();
+    const pack=packs.find(p=>p.id===packId);
+    if(pack?.access==="private"||pack?.access==="all"){pack.access="shared";writePacks(packs)}
     const list = map[packId] ?? [];
     const idx = list.indexOf(characterId);
     if (idx === -1) {
@@ -257,11 +269,7 @@ export function togglePackAssignment(packId: string, characterId: string): void 
 /** Get all pack IDs assigned to a character. */
 export function getCharacterPackIds(characterId: string): string[] {
     const map = readAssignments();
-    const result: string[] = [];
-    for (const [packId, charIds] of Object.entries(map)) {
-        if (charIds.includes(characterId)) result.push(packId);
-    }
-    return result;
+    return readPacks().filter(p=>allowed(p.access,(map[p.id]||[]).includes(characterId))).map(p=>p.id);
 }
 
 /** Get sticker packs assigned to any of these characters, preserving the user's pack order. */
@@ -271,7 +279,7 @@ export function loadStickerPacksForCharacters(characterIds: string[]): StickerPa
     const assignments = readAssignments();
     return readPacks().filter(pack => {
         const assignedIds = assignments[pack.id] ?? [];
-        return assignedIds.some(id => ids.has(id));
+        return allowed(pack.access,assignedIds.some(id => ids.has(id)));
     });
 }
 
@@ -294,13 +302,20 @@ export function loadCustomStickers(characterId: string): StickerItem[] {
 export function getCustomStickerNames(characterId: string): string {
     const stickers = loadCustomStickers(characterId);
     if (stickers.length === 0) return "无可用表情包，该功能不可用";
-    return stickers.map(s => s.name).join("，");
+    const limits=preferences();
+    const encoder=new TextEncoder();
+    const names:string[]=[];
+    for(const sticker of stickers){
+        if(names.length>=limits.stickers)break;
+        if(encoder.encode([...names,sticker.name].join("，")).length<=limits.budget)names.push(sticker.name);
+    }
+    return names.join("，");
 }
 
 /** Get first sticker formatted as [表情包:name], or empty string. */
 export function getCustomStickerExample(characterId: string): string {
     const stickers = loadCustomStickers(characterId);
-    if (stickers.length === 0) return "";
+    if (!stickers.length || !preferences().stickers || new TextEncoder().encode(stickers[0].name).length > preferences().budget) return "";
     return `[表情包:${stickers[0].name}]`;
 }
 
@@ -369,4 +384,24 @@ async function compressStickerImage(blob: Blob): Promise<Blob> {
     } catch {
         return blob;
     }
+}
+export function updateStickerTags(id:string|undefined,tags:string){
+ if(!id)return;
+ const packs=readPacks();
+ for(const p of packs)for(const s of p.stickers)if(s.id===id||s.sourceId===id)s.tags=tags.slice(0,100);
+ writePacks(packs);
+}
+
+export async function favoriteFromChat(name:string,url:string,existing?:string){
+    const packs=readPacks();
+    let item=packs.filter(p=>p.access!=="role").flatMap(p=>p.stickers).find(s=>s.id===existing||s.externalUrl===url);
+    if(!item){
+        const pack=packs.find(p=>p.name==="聊天收藏"&&!getPackAssignments(p.id).length&&(!p.access||p.access==="private"))||createStickerPack("聊天收藏");
+        item=(/^https?:\/\//i.test(url)?addStickerByUrlToPack(pack.id,name,url):await addStickerToPack(pack.id,name,await (await fetch(url)).blob()))||undefined;
+    }
+    if(!item)throw Error("missing image");
+    const key="float.sticker.history";
+    const state=JSON.parse(kvGet(key)||'{"recent":[],"stars":[]}');
+    state.stars=[...new Set([item.id,...state.stars])];
+    kvSet(key,JSON.stringify(state));
 }

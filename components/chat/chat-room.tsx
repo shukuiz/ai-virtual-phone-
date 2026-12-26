@@ -8,7 +8,7 @@ import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
 import { parseAIResponse, type ParsedMessagePart } from "@/lib/rich-message-parser";
 import { isKnownStickerLabel } from "@/lib/sticker-data";
 import { translateReasoningText } from "@/lib/reasoning-translate";
-import { MessageBubble, MediaDetailModal, prewarmStickerCache, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
+import { MessageBubble, MediaDetailModal, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, LocationInputModal, SystemInstructionModal } from "./rich-input-modals";
 import { EmojiGlyph, EmojiPanel, StickerPanel } from "./emoji-panel";
@@ -697,7 +697,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onSendText: (text: string, options?: { autoReply?: boolean; thought?: string }) => boolean;
     onStopGeneration: () => void;
     onTriggerAIResponse: () => void;
-	onSendSticker: (name: string, url?: string) => void;
+	onSendSticker: (name: string, url?: string, stickerItemId?:string) => void;
 }>(function ChatTextInputBar({
     characterName,
     chatTitle,
@@ -1093,6 +1093,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
 
             {showStickerPanel && (
                 <StickerPanel
+                    onFace={face=>appendText(face,{focus:false})}
                     onSend={onSendSticker}
                     characterId={characterId}
                     characterIds={stickerCharacterIds}
@@ -2360,22 +2361,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         setEditingOfflineContent("");
         setOfflineTurns(loadChatOfflineTurns(session.id));
 
-        // Prewarm sticker cache for all relevant characters, then load messages
+        // Visible bubbles resolve their own sticker assets on demand.
         const allMsgs = loadChatMessages(session.id);
         const msgs = allMsgs.length > INITIAL_LOAD ? allMsgs.slice(-INITIAL_LOAD) : allMsgs;
         const nextHasMore = allMsgs.length > INITIAL_LOAD;
         hasMoreRef.current = nextHasMore;
         setHasMore(nextHasMore);
-        const charIds = session.isGroup && session.participantIds
-            ? session.participantIds
-            : [session.contactId];
-        Promise.all(charIds.map(id => prewarmStickerCache(id))).then(() => {
-            setStickerReady(true);
-            needsInitialScrollRef.current = true;
-            prevMsgCountRef.current = 0;
-            visibleMessagesRef.current = msgs;
-            setMessages(msgs);
-        });
+        setStickerReady(true);
+        needsInitialScrollRef.current = true;
+        prevMsgCountRef.current = 0;
+        visibleMessagesRef.current = msgs;
+        setMessages(msgs);
 
         // If a background generation is still in progress, show loading indicator.
         // Old or expired locks are cleared so the room cannot stay frozen forever.
@@ -3362,6 +3358,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         }
     };
 
+    useEffect(()=>{
+        const notify=()=>showChatToast("对方偷偷收藏了你的表情包");
+        window.addEventListener("float-sticker-learned",notify);
+        return ()=>window.removeEventListener("float-sticker-learned",notify);
+    },[]);
     const showPersistentChatToast = (text: string) => {
         clearTimeout(chatToastTimer.current);
         setChatToast(text);
@@ -5987,6 +5988,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         }
                         setActiveMessageId(null);
                     }} className="ctx-menu-btn">复制</button>
+                    {m.mediaType==="sticker"&&<button className="ctx-menu-btn" onClick={async()=>{
+                        setActiveMessageId(null);
+                        try{
+                            const storage=await import("@/lib/custom-sticker-storage");
+                            const item=storage.findCustomStickerByName(m.senderCharacterId||session.contactId,m.mediaData?.label||"");
+                            const url=m.mediaData?.stickerUrl||item?.externalUrl||(item?.assetId?await storage.resolveCustomStickerUrl(item.assetId):null);
+                            if(!url)throw Error();
+                            await storage.favoriteFromChat(m.mediaData?.label||"表情",url,m.mediaData?.stickerItemId);
+                            showChatToast("已加入表情收藏");
+                        }catch{showChatToast("未能收藏这张表情包")}
+                    }}>收藏表情</button>}
                     {/* 番外的一段是双方的消息混在一起写出来的，没有「整段回复」可改：只改这一条 */}
                     <button onClick={() => (m.role === "assistant" && !fanwaiMode ? handleEditResponseStart(m) : handleEditMessageStart(m))} className="ctx-menu-btn">
                         {m.role === "assistant" && !fanwaiMode && (m.rawResponseText || m.editableResponseText) ? "编辑回复" : "编辑"}
@@ -6690,7 +6702,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         onSendText: fanwaiMode ? (text: string) => handleFanwaiSend(text) : handleSendText,
         onStopGeneration: fanwaiMode ? stopFanwaiGeneration : clearStuckGeneration,
         onTriggerAIResponse: handleTriggerButton,
-        onSendSticker: (name: string, url?: string) => { setShowStickerPanel(false); sendRichMessage("sticker", { label: name, stickerUrl: url }); },
+        onSendSticker: (name: string, url?: string, stickerItemId?:string) => { sendRichMessage("sticker", { label: name, stickerUrl: url, stickerItemId }); },
     });
     const rowEvents = useChatEvents({handleMessagePointerDown, handleMessagePointerUp, handleMessagePointerCancel, openMessageContextMenu, openReactionPicker, handleCharAvatarTap, sendRichMessage, handleMusicCardPlay});
 
