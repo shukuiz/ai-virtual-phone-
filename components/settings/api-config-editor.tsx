@@ -100,14 +100,14 @@ async function runConnectionTest(config: ApiConfig): Promise<TestResult> {
             // tokens on hidden reasoning first, so a tiny cap leaves the visible
             // content empty and the test falsely fails (finishReason=length).
             // 4096 covers heavy thinkers; a "你好" reply still stops well before it.
-            { temperature: 0.2, max_tokens: 4096 },
+            { connectionTest: true, max_tokens: 4096 },
         );
         if (result.error || !result.content) {
             throw new Error(result.error || "模型返回了空内容");
         }
         const reply = result.content.replace(/\s+/g, " ").trim();
         const preview = reply.length > 80 ? `${reply.slice(0, 80)}...` : reply;
-        return { success: true, message: `测试成功! 模型回复: ${preview}` };
+        return { success: true, message: `测试成功! 模型回复: ${preview}${result.usedDefaultOutputLimit ? "（使用服务商默认输出长度；聊天如仍报错，请检查预设里的最大输出 tokens。）" : ""}` };
     } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
         return { success: false, message: `测试失败: ${msg}` };
@@ -512,3 +512,4 @@ function ModelPrices({storageKey}:{storageKey:string}) {
         {failed && <small>本机保存失败</small>}
     </details>
 }
+

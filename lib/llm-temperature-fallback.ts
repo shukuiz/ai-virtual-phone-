@@ -1,6 +1,7 @@
 // Sampling compatibility for model-specific 400/422 rejections.
-// Only change explicitly rejected sampling fields. Never replay a successful
-// response, alter messages/tools/token limits, or modify the saved preset.
+// Adapt explicitly rejected sampling fields and a known generic relay error.
+// Never replay a successful response or change messages, tools or saved presets.
+// The output cap is preserved except for one explicitly scoped connection probe.
 
 type JsonObject = Record<string, unknown>;
 const aliases = {
@@ -28,6 +29,7 @@ export type SamplingCompatibilityScope = {
     configId?: string;
     url: string;
     providerKind?: string;
+    connectionTest?: boolean;
 };
 
 function object(value: unknown): JsonObject | undefined {
@@ -171,6 +173,24 @@ function rejections(raw: string): Rejection[] {
     return result;
 }
 
+// Some relays mask the upstream validation error with this exact message.
+// Keep this distinct from arbitrary 400s (auth, quota, model names, invalid ranges).
+function isGenericRelayParameterError(raw: string): boolean {
+    const payload = parseBody(raw);
+    const error = object(payload?.error);
+    if (!error || error.type !== "server_error" || error.param || error.parameter || error.code) return false;
+    const message = typeof error.message === "string" ? error.message.trim() : "";
+    return /^请求参数不符合规范[，,]\s*请检查参数后重试[。.]?(?:\s*[(（]request id:\s*[^)）]+[)）])?$/i.test(message);
+}
+
+function isExplicitOpenAiCapRejection(raw: string): boolean {
+    const payload = parseBody(raw);
+    const error = object(payload?.error);
+    if (!error) return false;
+    if (error.param === "max_tokens" && /^(?:unsupported|unknown|unrecognized|deprecated)_parameter$/.test(String(error.code))) return true;
+    return typeof error.message === "string" && /^(?:unsupported|unknown|unrecognized|deprecated) (?:parameter|field):\s*[`'"]?max_tokens[`'"]?\.?$/i.test(error.message.trim());
+}
+
 export async function fetchWithSamplingFallback(
     body: string,
     send: (body: string) => Promise<Response>,
@@ -192,7 +212,9 @@ export async function fetchWithSamplingFallback(
     if (changed) wire = JSON.stringify(parsed);
 
     const confirmed: Rules = {};
+    let genericProbeUsed = false;
     // Eight supported sampling parameters plus one temperature-to-1 attempt.
+    // A generic relay rejection allows at most one additional reduced request.
     // Every retry must actually change the body and follow an HTTP rejection.
     for (let attempt = 0; ; attempt++) {
         const response = await send(wire);
@@ -201,7 +223,7 @@ export async function fetchWithSamplingFallback(
             return response;
         }
         if ((response.status !== 400 && response.status !== 422) || signal?.aborted ||
-            attempt >= parameters.length + 1) return response;
+            attempt >= parameters.length + 2) return response;
         let description: string;
         try { description = await response.clone().text(); } catch { return response; }
         if (signal?.aborted) return response;
@@ -212,6 +234,27 @@ export async function fetchWithSamplingFallback(
             if (remember) confirmed[parameter] = action;
             else delete confirmed[parameter];
         }
+        if (!retry && response.status === 400 && !genericProbeUsed && scope &&
+            (scope.providerKind === "openai-compatible" || scope.providerKind === "anthropic")) {
+            const generic = isGenericRelayParameterError(description);
+            const testCap = scope.connectionTest === true && scope.providerKind === "openai-compatible"
+                && parsed.stream !== true && !parsed.tools && Array.isArray(parsed.messages)
+                && parsed.messages.length === 1 && has(parsed, "max_tokens");
+            if (generic) {
+                for (const p of parameters) {
+                    if (!applyRule(parsed, p, "omit")) continue;
+                    retry = true;
+                    confirmed[p] = "omit";
+                }
+            }
+            // Only a one-message connection test may try the relay's default
+            // output cap. Do not learn this as a rule for real chat or summaries.
+            if (!retry && testCap && (generic || isExplicitOpenAiCapRejection(description))) {
+                delete parsed.max_tokens;
+                retry = true;
+            }
+            if (retry) genericProbeUsed = true;
+        }
         if (!retry) return response;
         wire = JSON.stringify(parsed);
         void response.body?.cancel().catch(() => {});
@@ -220,3 +263,4 @@ export async function fetchWithSamplingFallback(
 
 // Preserve the old entry point for existing consumers of this module.
 export const fetchWithTemperatureFallback = fetchWithSamplingFallback;
+
