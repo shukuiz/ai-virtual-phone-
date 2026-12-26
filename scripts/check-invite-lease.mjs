@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import {createJiti} from "jiti";
+const j=createJiti(import.meta.url);
+const {issueLease,leasePublicKey}=await j.import("../lib/server/invite-lease.ts");
+const {verifyLease,interval,lifetime,retryDelay}=await j.import("../lib/invite-lease.ts");
+process.env.FLOAT_LEASE_SECRET=crypto.randomUUID();
+const now=Date.now(),id="test",key=leasePublicKey(),token=issueLease(id,now),raw=JSON.stringify(token);
+assert.equal(interval,7200000);
+assert.equal(lifetime,86400000);
+assert.deepEqual([0,1,2,3,4].map(retryDelay),[10000,30000,120000,300000,300000]);
+assert.ok(await verifyLease(raw,key,id,now+interval));
+assert.ok(await verifyLease(raw,key,id,now+lifetime-1));
+assert.equal(await verifyLease(raw,key,id,now+lifetime),null);
+assert.equal(await verifyLease(raw,key,"other",now),null);
+assert.equal(await verifyLease(raw.replace("test","other"),key,"other",now),null);
+assert.equal(await verifyLease(raw,"",id,now),null);
+console.log("Invite lease tests passed");
+
+// Run the actual gate effect with controlled lifecycle events and a virtual clock.
+import ts from "typescript";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+const source=readFileSync(new URL("../components/float-invites.tsx",import.meta.url),"utf8");
+const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText;
+const lib=await j.import("../lib/invite-lease.ts");
+const cache=new Map(),timers=new Map(),window=new EventTarget(),document=new EventTarget();
+let effect,state,clock=now,requests=0,next=0,reply=()=>Response.json({id,site:true,role:"none",lease:issueLease(id,clock)});
+const hooks={useEffect:fn=>effect=fn,useRef:current=>({current}),useState:initial=>[initial,value=>state=value]};
+const localStorage={getItem:k=>cache.get(k),setItem:(k,v)=>cache.set(k,v),removeItem:k=>cache.delete(k)};
+window.setTimeout=(fn,delay)=>{timers.set(++next,{fn,at:clock+delay});return next};
+document.querySelector=()=>({content:key});
+const exports={};
+vm.runInNewContext(code,{exports,require:name=>name==="react"?hooks:{...lib,verifyLease:(r,k,s)=>lib.verifyLease(r,k,s,clock),forgetLease:()=>cache.clear()},React:{createElement:()=>null},window,document,localStorage,AbortController,clearTimeout:i=>timers.delete(i),Date:{now:()=>clock},fetch:async(_,opts)=>{requests++;return reply(opts)}});
+const settle=async()=>new Promise(r=>setTimeout(r,25));
+async function mount(){state=null;exports.InviteGate({subject:id});const cleanup=effect();await settle();return cleanup}
+async function advance(ms){
+ clock+=ms;
+ for(const [i,timer] of [...timers])if(timer.at<=clock&&timers.delete(i))timer.fn();
+ await settle();
+}
+let cleanup=await mount();assert.equal(state.site,true);cleanup();
+cleanup=await mount();assert.equal(state.site,true);assert.equal(requests,1);
+document.dispatchEvent(new Event("visibilitychange"));await advance(interval-1);assert.equal(requests,1);
+reply=()=>Response.json({error:"temporary"},{status:503});
+await advance(1);assert.equal(requests,2);assert.equal(state.site,true);
+await advance(9999);assert.equal(requests,2);
+await advance(1);assert.equal(requests,3);assert.equal(state.site,true);
+reply=()=>Response.json({id,site:false,role:"none"});
+window.dispatchEvent(new Event("online"));await settle();
+assert.equal(requests,4);assert.equal(state.site,false);assert.equal(cache.size,0);
+cleanup();
+cache.set(lib.cacheKey,raw);clock=now+lifetime-5;
+reply=()=>{throw Error("offline")};
+cleanup=await mount();assert.equal(state.site,true);
+await advance(5);assert.equal(state.site,false);cleanup();
+console.log("Reopen, foreground, retries, reconnect, revocation and hard expiry passed");
+clock=now+interval;
+cache.set(lib.cacheKey,raw);
+reply=({signal})=>new Promise((_,reject)=>signal.addEventListener("abort",()=>reject(Error("timeout"))));
+cleanup=await mount();
+await advance(0);
+await advance(12000);
+assert.equal(state.site,true);
+const before=requests;
+await advance(10000);assert.equal(requests,before+1);
+cleanup();
+console.log("12s timeout retained the page and scheduled retry");

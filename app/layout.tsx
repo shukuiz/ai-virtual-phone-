@@ -1,3 +1,4 @@
+import {leasePublicKey} from "@/lib/server/invite-lease";
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 
@@ -33,6 +34,7 @@ export default function RootLayout({
     // 开屏脚本会在 React 接手前给 <html> 加底色变量和 data-splash-boot
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
+        <meta name="float-lease-key" content={leasePublicKey()} />
         <script dangerouslySetInnerHTML={{ __html: SPLASH_FIRST_PAINT_SCRIPT }} />
         <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
         <meta name="theme-color" content="#f8f7f2" />

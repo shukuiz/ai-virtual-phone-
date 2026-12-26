@@ -1,3 +1,4 @@
+import {issueLease} from "@/lib/server/invite-lease";
 import { randomBytes } from "node:crypto";
 import { NextRequest,NextResponse } from "next/server";
 import { access,database,digest } from "@/lib/server/float-access";
@@ -13,7 +14,8 @@ export async function GET(req:NextRequest) {
   let response;
   try {
     const me = await access(req,token);
-    response = me ? reply(me) : fail("请重新登录",401);
+    response = me ? reply(me.site?{...me,lease:issueLease(me.id)}:me) : fail("请重新登录",401);
+    if(isSelfHostedModeEnabled()&&me)response.cookies.set("float_subject",me.id,{path:"/",sameSite:"strict",secure:req.nextUrl.protocol==="https:",maxAge:365*86400});
   } catch {
     const device = token || req.cookies.get("float_device")?.value;
     response = reply({error:"授权服务未就绪，请检查数据库配置。",id:isSelfHostedModeEnabled() && device ? "device_"+await digest(device) : undefined},503);

@@ -3,6 +3,7 @@
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { Loader2, LogIn } from "lucide-react";
 
+import {forgetLease} from "@/lib/invite-lease";
 import { InviteGate } from "../float-invites";
 import { AccountProvider } from "@/lib/account-context";
 import { ACCOUNT_NETWORK_ERROR, fetchCurrentAccount, loginAccount, logoutAccount, saveActiveAccountId, type AccountProfile } from "@/lib/account-client";
@@ -77,6 +78,7 @@ export function AccountGate({ children }: AccountGateProps) {
       setStatus("unreachable");
       return;
     }
+    forgetLease();
     setAccount(null);
     saveActiveAccountId("");
     setStatus("signed-out");
@@ -122,6 +124,8 @@ export function AccountGate({ children }: AccountGateProps) {
         setError(result.error || "登录失败。");
         return;
       }
+      forgetLease();
+      saveActiveAccountId(result.account.id);
       setAccount(result.account);
       setStatus("ready");
       setPassword("");
@@ -140,6 +144,7 @@ export function AccountGate({ children }: AccountGateProps) {
     }
 
     await logoutAccount();
+    forgetLease();
     setAccount(null);
     saveActiveAccountId("");
     setStatus("signed-out");
@@ -178,7 +183,7 @@ export function AccountGate({ children }: AccountGateProps) {
   if (status === "ready" && account) {
     return (
       <AccountProvider account={account} refreshAccount={refreshAccount} logout={handleLogout}>
-        <InviteGate key={account.id} logout={selfHostedMode ? undefined : handleLogout}>{children}</InviteGate>
+        <InviteGate subject={selfHostedMode?undefined:account.id} key={account.id} logout={selfHostedMode ? undefined : handleLogout}>{children}</InviteGate>
       </AccountProvider>
     );
   }
