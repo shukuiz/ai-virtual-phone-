@@ -29,7 +29,7 @@ const moods = [
 export function recall(
     text: string,
     recent: string,
-    entries: { owner: string; name: string }[],
+    entries: { owner: string; name: string; tags?: string; boost?: number }[],
     groups: Record<string, string[]>,
     limits = preferences(),
 ) {
@@ -42,7 +42,13 @@ export function recall(
         return name.match(/[\p{L}]{2}/gu)?.some((w) => query.includes(w)) ? 1 : 0;
     };
     const ranked = entries
-        .map((item) => ({ ...item, rank: score(item.name) * (recent.includes(item.name) ? 1 : 4) }))
+        .map((item) => ({
+            ...item,
+            rank:
+                Math.max(score(item.name), score(item.tags || "")) *
+                (item.boost || 1) *
+                (recent.includes(item.name) ? 1 : 4),
+        }))
         .filter((item) => item.rank)
         .sort((a, b) => b.rank - a.rank);
     const faces = Object.entries(groups)
@@ -78,4 +84,14 @@ export function recall(
 export async function descriptionKey(src: string) {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(src));
     return "float.caption." + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export type Access = "private" | "role" | "shared" | "all";
+export function allowed(scope: Access | undefined, assigned: boolean) {
+    return scope === "all" || (scope !== "private" && assigned);
+}
+export function frequency(level: string, seed: string) {
+    let hash = 2166136261;
+    for (const c of seed) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+    return (hash >>> 0) % 100 < (level === "禁止" ? 0 : level === "偶尔" ? 25 : level === "自然" ? 75 : 100);
 }

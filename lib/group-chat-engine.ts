@@ -72,9 +72,7 @@ import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
 import { maybeRunSummarization } from "./memory-summarizer";
 import { prepareShortTermContext, prepareGroupShortTermContext } from "./short-term-assembler";
 import { parseActionTags, dispatchActions } from "./action-parser";
-import { loadCustomStickers } from "./custom-sticker-storage";
-import { recall } from "./reaction-recall";
-import reactionFaces from "@/data/kaomoji.json";
+import { candidates as pickReactions, consume } from "./reaction-policy";
 import { formatCustomAppChatDirectivesForPrompt } from "./custom-app-chat-directives";
 import { findEnabledToolForSchema, getEnabledTools } from "./tool-storage";
 import { formatToolsForPrompt, formatGroupToolsForPrompt, formatToolSchema } from "./tool-prompt";
@@ -521,9 +519,7 @@ async function buildGroupChatPromptMessages(
         nativeToolHistory: usesNativeActions,
     });
     if (promptProfile?.output !== "plain_text" && promptProfile?.output !== "json") {
-        const recent = promptHistory.slice(-6).map(msg => msg.mediaType === "sticker" ? msg.mediaData?.label || "" : msg.content || "");
-        const candidates = recall(recent.slice(-1).join(""), recent.slice(0,-1).join("\n"),
-            members.flatMap(m => loadCustomStickers(m.character.id).map(s => ({owner:m.character.name, name:s.name}))), reactionFaces);
+        const candidates = pickReactions(members.map(m=>m.character),promptHistory);
         if (candidates) llmMessages.push({role:"system", content:candidates});
     }
     if (promptProfile?.output === "plain_text") {
@@ -938,7 +934,7 @@ export async function generateGroupChatCompletion(
         // Push text to UI immediately before tool execution (parse per-character for proper avatar/name)
         if (callbacks?.onTextPart) {
             throwIfAborted(options?.signal);
-            const intermediateResults = parseGroupChatResponse(filteredOutput, nameToId);
+            const intermediateResults = parseGroupChatResponse(filteredOutput, nameToId).map(r=>({...r,responseText:consume(r.responseText,r.characterId,history.at(-1))}));
             const responseRoundId = createResponseRoundId();
             const editableResponseText = buildEditableGroupRoundText(intermediateResults);
             for (const r of intermediateResults) {
@@ -1120,7 +1116,7 @@ export async function generateGroupChatCompletion(
 
     const finalResults: typeof parsed = [];
     for (const r of parsed) {
-        const { cleanText, actions } = parseActionTags(r.responseText);
+        const { cleanText, actions } = parseActionTags(consume(r.responseText,r.characterId,history.at(-1)));
         if (actions.length > 0) {
             throwIfAborted(options?.signal);
             dispatchActions(actions, {

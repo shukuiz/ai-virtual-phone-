@@ -697,7 +697,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onSendText: (text: string, options?: { autoReply?: boolean; thought?: string }) => boolean;
     onStopGeneration: () => void;
     onTriggerAIResponse: () => void;
-	onSendSticker: (name: string, url?: string) => void;
+	onSendSticker: (name: string, url?: string, stickerItemId?:string) => void;
 }>(function ChatTextInputBar({
     characterName,
     chatTitle,
@@ -3358,6 +3358,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         }
     };
 
+    useEffect(()=>{
+        const notify=()=>showChatToast("对方偷偷收藏了你的表情包");
+        window.addEventListener("float-sticker-learned",notify);
+        return ()=>window.removeEventListener("float-sticker-learned",notify);
+    },[]);
     const showPersistentChatToast = (text: string) => {
         clearTimeout(chatToastTimer.current);
         setChatToast(text);
@@ -5983,6 +5988,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         }
                         setActiveMessageId(null);
                     }} className="ctx-menu-btn">复制</button>
+                    {m.mediaType==="sticker"&&<button className="ctx-menu-btn" onClick={async()=>{
+                        setActiveMessageId(null);
+                        try{
+                            const storage=await import("@/lib/custom-sticker-storage");
+                            const item=storage.findCustomStickerByName(m.senderCharacterId||session.contactId,m.mediaData?.label||"");
+                            const url=m.mediaData?.stickerUrl||item?.externalUrl||(item?.assetId?await storage.resolveCustomStickerUrl(item.assetId):null);
+                            if(!url)throw Error();
+                            await storage.favoriteFromChat(m.mediaData?.label||"表情",url,m.mediaData?.stickerItemId);
+                            showChatToast("已加入表情收藏");
+                        }catch{showChatToast("未能收藏这张表情包")}
+                    }}>收藏表情</button>}
                     {/* 番外的一段是双方的消息混在一起写出来的，没有「整段回复」可改：只改这一条 */}
                     <button onClick={() => (m.role === "assistant" && !fanwaiMode ? handleEditResponseStart(m) : handleEditMessageStart(m))} className="ctx-menu-btn">
                         {m.role === "assistant" && !fanwaiMode && (m.rawResponseText || m.editableResponseText) ? "编辑回复" : "编辑"}
@@ -6686,7 +6702,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         onSendText: fanwaiMode ? (text: string) => handleFanwaiSend(text) : handleSendText,
         onStopGeneration: fanwaiMode ? stopFanwaiGeneration : clearStuckGeneration,
         onTriggerAIResponse: handleTriggerButton,
-        onSendSticker: (name: string, url?: string) => { sendRichMessage("sticker", { label: name, stickerUrl: url }); },
+        onSendSticker: (name: string, url?: string, stickerItemId?:string) => { sendRichMessage("sticker", { label: name, stickerUrl: url, stickerItemId }); },
     });
     const rowEvents = useChatEvents({handleMessagePointerDown, handleMessagePointerUp, handleMessagePointerCancel, openMessageContextMenu, openReactionPicker, handleCharAvatarTap, sendRichMessage, handleMusicCardPlay});
 

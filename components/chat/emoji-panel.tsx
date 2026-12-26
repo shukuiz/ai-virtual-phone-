@@ -102,13 +102,15 @@ export function EmojiPanel({ onSelect, onEffectSend, highlighted }: EmojiPanelPr
 // ── Sticker Panel ─────────────────────────────
 
 import { createPortal } from "react-dom";
+import {ReactionSettings} from "./reaction-settings";
+import {updateStickerTags} from "@/lib/custom-sticker-storage";
 import { StickerManager } from "./sticker-manager";
 import { kvSet, kvGet, kvRemove } from "@/lib/kv-db";
 import { readFiles, type Candidate } from "./reaction-import";
 import { descriptionKey, preferences, reactionKey } from "@/lib/reaction-recall";
 interface StickerPanelProps {
     onFace: (face: string) => void;
-    onSend: (name: string, stickerUrl?: string) => void;
+    onSend: (name: string, stickerUrl?: string, stickerItemId?:string) => void;
     characterId?: string;
     characterIds?: string[];
 }
@@ -145,9 +147,9 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
     }
     const items = useMemo(() => {
         const list = packs
-            .filter((p) => !group || p.id === group)
+            .filter((p) => p.access!=="role" && (!group || p.id === group))
             .flatMap((p) => p.stickers)
-            .filter((s) => s.name.toLowerCase().includes(query.toLowerCase()));
+            .filter((s) => (s.name+" "+(s.tags||"")).toLowerCase().includes(query.toLowerCase()));
         if (mode === "最近" || mode === "收藏") {
             const map = new Map(list.map((s) => [s.id, s]));
             return (mode === "最近" ? history.recent : history.stars).flatMap((id) => map.get(id) || []);
@@ -173,6 +175,17 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
             failed = 0;
         const seen = new Set(packs.flatMap((p) => p.stickers.map((s) => s.externalUrl || s.fingerprint)));
         const created = new Map<string, string>();
+        let worker:Worker|undefined;
+        try {worker=new Worker(new URL("./reaction-hash.worker.ts",import.meta.url))}catch{}
+        async function hash(file:Blob){
+            const w=worker;
+            const result=w&&await new Promise<string|null>(resolve=>{
+                w.onmessage=e=>resolve(e.data);
+                w.onerror=()=>{w.terminate();worker=undefined;resolve(null)};
+                w.postMessage(file)
+            });
+            return result||Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await file.arrayBuffer()))).join(".");
+        }
         try {
             for (const row of rows) {
                 if (!row.name.replace(/[\[\]{}\r\n]/g, "").trim()) {
@@ -180,11 +193,8 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
                     continue;
                 }
                 try {
-                    const fingerprint =
-                        row.url ||
-                        Array.from(
-                            new Uint8Array(await crypto.subtle.digest("SHA-256", await row.blob!.arrayBuffer())),
-                        ).join(".");
+                    if((added+skipped+failed)%8===0)await new Promise(r=>setTimeout(r,0));
+                    const fingerprint=row.url||await hash(row.blob!);
                     if (seen.has(fingerprint)) {
                         skipped++;
                         continue;
@@ -210,6 +220,7 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
                     added++;
                     seen.add(fingerprint);
                     if (row.description) {
+                        updateStickerTags(item.id,row.description);
                         const src = row.url || (await resolveCustomStickerUrl(item.assetId));
                         if (src) kvSet(await descriptionKey(src), row.description);
                     }
@@ -218,6 +229,7 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
                 }
             }
         } finally {
+            worker?.terminate();
             refresh(loadStickerPacks());
             review([]);
             working(false);
@@ -253,6 +265,7 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
                     <button className="emoji-category-pill" disabled={busy} onClick={() => manage(true)}>
                         管理分组和角色绑定 ›
                     </button>
+                    <ReactionSettings ids={ids} packs={packs} reload={()=>{refresh(loadStickerPacks());scroll(0)}}/>
                     {manager &&
                         createPortal(
                             <div className="fixed inset-0 z-[9999] bg-white">
@@ -353,7 +366,7 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
                             }}
                         >
                             <option value="">全部分组</option>
-                            {packs.map((p) => (
+                            {packs.filter(p=>p.access!=="role").map((p) => (
                                 <option key={p.id} value={p.id}>
                                     {p.name}
                                 </option>
@@ -392,7 +405,7 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
                                             ...history,
                                             recent: [item.id, ...history.recent.filter((id) => id !== item.id)].slice(0, 40),
                                         });
-                                        onSend(item.name, src);
+                                        onSend(item.name, src,item.id);
                                     }}
                                 />
                             ))}
@@ -424,6 +437,7 @@ export function StickerPanel({ onSend, onFace, characterId, characterIds }: Stic
                             const key = await descriptionKey(preview.src);
                             const value = prompt("描述留空，下次发送时重新识别", kvGet(key) || "");
                             if (value !== null) {
+                                updateStickerTags(preview.item.id,value);refresh(loadStickerPacks());
                                 if (value.trim()) kvSet(key, value.slice(0, 60));
                                 else kvRemove(key);
                             }
@@ -448,10 +462,38 @@ function Thumb({ row }: { row: Candidate }) {
     return src ? <img loading="lazy" className="w-8 h-8 object-contain" src={src} alt="" /> : <span>链接</span>;
 }
 
+const thumbnailCache=new Map<string,string>();
 function Tile({ item, send, preview }: { item: StickerItem; send: (url: string) => void; preview: (url: string) => void }) {
     const [src, set] = useState(item.externalUrl || "");
+    const [visible,visibleSet]=useState(false);
+    const [thumb,paint]=useState("");
+    useEffect(()=>{
+        if(!src||!visible||!src.startsWith("data:image/")||src.startsWith("data:image/gif")||src.startsWith("data:image/webp"))return;
+        const cached=thumbnailCache.get(item.assetId);
+        if(cached){paint(cached);return}
+        let active=true;
+        const image=new Image();
+        image.onload=()=>{
+            if(!active)return;
+            const canvas=document.createElement("canvas");
+            const ratio=Math.min(1,112/Math.max(image.width,image.height));
+            canvas.width=Math.max(1,Math.round(image.width*ratio));canvas.height=Math.max(1,Math.round(image.height*ratio));
+            const ctx=canvas.getContext("2d");if(!ctx)return;
+            ctx.drawImage(image,0,0,canvas.width,canvas.height);
+            const data=canvas.toDataURL("image/webp",.82);
+            if(thumbnailCache.size>=120)thumbnailCache.delete(thumbnailCache.keys().next().value!);
+            thumbnailCache.set(item.assetId,data);paint(data)
+        };
+        image.src=src;return()=>{active=false}
+    },[src,visible,item.assetId]);
     const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const held = useRef(false);
+    const element=useRef<HTMLButtonElement>(null);
+    useEffect(()=>{
+        if(!element.current||!window.IntersectionObserver){visibleSet(true);return}
+        const observer=new IntersectionObserver(([entry])=>visibleSet(entry.isIntersecting));
+        observer.observe(element.current);return()=>observer.disconnect()
+    },[]);
     useEffect(() => {
         let active = true;
         if (!item.externalUrl)
@@ -467,7 +509,7 @@ function Tile({ item, send, preview }: { item: StickerItem; send: (url: string) 
     }, [item]);
     return (
         <button
-            className="h-20 min-w-0 select-none"
+            ref={element} className="h-20 min-w-0 select-none"
             disabled={!src}
             onContextMenu={(e) => e.preventDefault()}
             onPointerDown={() => {
@@ -484,12 +526,12 @@ function Tile({ item, send, preview }: { item: StickerItem; send: (url: string) 
                 if (!held.current) send(src);
             }}
         >
-            {src && (
+            {visible && src && (
                 <img
                     draggable={false}
                     referrerPolicy="no-referrer"
                     className="pointer-events-none w-full h-14 object-contain"
-                    src={src}
+                    src={thumb||src}
                     alt=""
                 />
             )}
