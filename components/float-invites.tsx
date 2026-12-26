@@ -1,5 +1,6 @@
 "use client";
-import {useCallback,useEffect,useState,type ReactNode} from "react";
+import {cacheKey,forgetLease,interval,lifetime,retryDelay,verifyLease} from "@/lib/invite-lease";
+import {useRef,useEffect,useState,type ReactNode} from "react";
 
 type Identity = {id:string;site:boolean;role:"none"|"member"|"admin";error?:string};
 type RecordRow = {id:string;kind:"site"|"card";note:string;hint:string;claimed_by:string|null;claimed_at:string|null;expires_at:string;revoked_at:string|null};
@@ -35,22 +36,103 @@ function Activate({site,done}:{site:boolean;done:()=>void}){
   </form>
 }
 
-export function InviteGate({children,logout}:{children:ReactNode;logout?:()=>void}){
+export function InviteGate({children,logout,subject}:{children:ReactNode;logout?:()=>void;subject?:string}){
   const [me,set]=useState<Identity|null>(null);
-  const check=useCallback(async()=>{
-    try{
-      const r=await fetch(endpoint,{cache:"no-store",signal:AbortSignal.timeout(12000)});
-      const data=await r.json();
-      set(r.ok?data:{...data,site:false});
-    }catch{set({id:"",site:false,role:"none",error:"暂时无法验证，请联网后重试。"})}
-  },[]);
+  const trigger=useRef(()=>{});
+  const check=()=>trigger.current();
   useEffect(()=>{
-    void check();
-    const refresh=()=>{if(!document.hidden)void check()};
-    const timer=setInterval(refresh,60000);
-    document.addEventListener("visibilitychange",refresh);
-    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",refresh)}
-  },[check]);
+    let closed=false,busy=false,failures=0,due=0,expires=0;
+    let timer:number,expiry:number;
+    const controller=new AbortController();
+    const error={id:"",site:false,role:"none" as const,error:"暂时无法验证，请联网后重试。"};
+    const current=()=>subject||document.cookie.match(/(?:^|;\s*)float_subject=([^;]+)/)?.[1]||"";
+    function schedule(at:number){
+      due=at;
+      clearTimeout(timer);
+      timer=window.setTimeout(wake,Math.max(0,at-Date.now()));
+    }
+    function expire(){
+      if(expires&&Date.now()>=expires){
+        expires=0;forgetLease();set(error);
+      }
+    }
+    function grant(id:string,issued:number){
+      expires=issued+lifetime;
+      set({id,site:true,role:"none"});
+      clearTimeout(expiry);
+      expiry=window.setTimeout(expire,Math.max(0,expires-Date.now()));
+      failures=0;
+      schedule(issued+interval);
+    }
+    function revoke(data:Identity){
+      clearTimeout(timer);clearTimeout(expiry);
+      expires=0;due=Infinity;failures=0;
+      forgetLease();set(data);
+    }
+    async function verify(){
+      if(closed||busy)return;
+      busy=true;
+      const request=new AbortController();
+      const abort=()=>request.abort();
+      controller.signal.addEventListener("abort",abort);
+      const timeout=window.setTimeout(abort,12000);
+      try{
+        const r=await fetch(endpoint,{cache:"no-store",signal:request.signal});
+        if(closed)return;
+        if(r.status===401||r.status===403){
+          revoke({...error,error:r.status===401?"请重新登录":"当前账号没有访问权限。"});return;
+        }
+        if(!r.ok)throw Error();
+        const data=await r.json();
+        if(closed)return;
+        if(typeof data?.id!=="string"||!data.id||typeof data.site!=="boolean")throw Error();
+        if(subject&&data.id!==subject){revoke({...error,error:"账号已变化，请重新登录。"});return}
+        if(!data.site){revoke(data);return}
+        grant(data.id,Date.now());
+        try{
+          if(data.lease)localStorage.setItem(cacheKey,JSON.stringify(data.lease));
+          else forgetLease();
+        }catch{}
+      }catch{
+        if(closed)return;
+        expire();
+        if(!expires)set(error);
+        schedule(Date.now()+retryDelay(failures++));
+      }finally{
+        clearTimeout(timeout);controller.signal.removeEventListener("abort",abort);busy=false;
+      }
+    }
+    function wake(){
+      expire();
+      if(!document.hidden&&Date.now()>=due)void verify();
+    }
+    function online(){if(failures)void verify();else wake()}
+    function changed(event:StorageEvent){
+      if(event.key===cacheKey&&!event.newValue){close();set(error);location.reload()}
+    }
+    function close(){closed=true;controller.abort();clearTimeout(timer);clearTimeout(expiry)}
+    trigger.current=()=>void verify();
+    const key=document.querySelector<HTMLMetaElement>('meta[name="float-lease-key"]')?.content||"";
+    void (async()=>{
+      let raw="";
+      try{raw=localStorage.getItem(cacheKey)||""}catch{}
+      const cached=await verifyLease(raw,key,current());
+      if(closed||busy||expires||due)return;
+      if(cached&&cached.id===current())grant(cached.id,cached.issued);
+      else void verify();
+    })();
+    window.addEventListener("storage",changed);
+    window.addEventListener("online",online);
+    document.addEventListener("visibilitychange",wake);
+    window.addEventListener("pageshow",wake);
+    return ()=>{
+      close();
+      window.removeEventListener("storage",changed);
+      window.removeEventListener("online",online);
+      document.removeEventListener("visibilitychange",wake);
+      window.removeEventListener("pageshow",wake);
+    }
+  },[subject]);
   if(me?.site)return <>{children}</>;
   return <main style={{position:"fixed",inset:0,zIndex:99999,overflowY:"auto",background:"#f6f8fa",color:"#263941",display:"grid",placeItems:"center",padding:24}}>
     {styles}
@@ -60,7 +142,7 @@ export function InviteGate({children,logout}:{children:ReactNode;logout?:()=>voi
       {me&&!me.error&&<Activate site done={check}/>}
       {me?.id&&<details><summary>查看授权 ID</summary><small>{me.id}</small></details>}
       {me&&<button onClick={check}>重新验证</button>}
-      {logout&&<button onClick={logout}>切换账号</button>}
+      {logout&&<button onClick={()=>{forgetLease();logout()}}>切换账号</button>}
     </section>
   </main>
 }
