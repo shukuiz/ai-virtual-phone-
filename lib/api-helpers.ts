@@ -97,8 +97,8 @@ export function isNativeGoogleApi(config: ApiConfig): boolean {
 }
 
 export type SimpleLLMMessage = { role: string; content: string };
-export type SimpleLLMCallOptions = { temperature?: number; max_tokens?: number; signal?: AbortSignal; label?: string };
-export type SimpleLLMCallResult = { content: string | null; error?: string; finishReason?: string; wasTruncated?: boolean };
+export type SimpleLLMCallOptions = { temperature?: number; max_tokens?: number; signal?: AbortSignal; label?: string; connectionTest?: boolean };
+export type SimpleLLMCallResult = { content: string | null; error?: string; finishReason?: string; wasTruncated?: boolean; usedDefaultOutputLimit?: boolean };
 export type SimpleLLMRequest = {
     url: string;
     headers: Record<string, string>;
@@ -120,7 +120,7 @@ export function buildSimpleLLMRequest(
     if (!baseUrl || !config.apiKey) return null;
 
     const headers = buildRequestHeaders(config, baseUrl);
-    const temperature = options?.temperature ?? 0.7;
+    const sampling = options?.connectionTest ? {} : { temperature: options?.temperature ?? 0.7 };
     const max_tokens = options?.max_tokens;
 
     if (isNativeAnthropicApi(config)) {
@@ -136,7 +136,7 @@ export function buildSimpleLLMRequest(
                 model: config.defaultModel,
                 messages: anthropicMessages,
                 ...(systemMsg ? { system: systemMsg.content } : {}),
-                temperature,
+                ...sampling,
                 // Anthropic requires max_tokens. Keep this helper aligned with
                 // the main chat engine instead of silently capping output low.
                 max_tokens: max_tokens ?? SIMPLE_ANTHROPIC_AUTO_MAX_TOKENS,
@@ -160,7 +160,7 @@ export function buildSimpleLLMRequest(
             body: JSON.stringify({
                 contents: parts,
                 generationConfig: {
-                    temperature,
+                    ...sampling,
                     ...(max_tokens ? { maxOutputTokens: max_tokens } : {}),
                 },
             }),
@@ -174,7 +174,7 @@ export function buildSimpleLLMRequest(
         body: JSON.stringify({
             model: config.defaultModel,
             messages,
-            temperature,
+            ...sampling,
             ...(max_tokens ? { max_tokens } : {}),
             ...(stream ? { stream: true } : {}),
         }),
@@ -206,9 +206,16 @@ export async function simpleLLMCall(
         const bodyTokenEstimate = Math.ceil(bodySize / 3);
         console.log("[simpleLLMCall] Request:", { url: fetchUrl.slice(0, 80), bodySize, bodyTokenEstimate, model: config.defaultModel });
 
-        const res = await fetchWithSamplingFallback(body, retryBody =>
-            fetch(fetchUrl, { method: "POST", headers, body: retryBody, signal: options?.signal }), options?.signal,
-            { configId: config.id, url: request.url, providerKind: request.providerKind });
+        let usedDefaultOutputLimit = false;
+        const res = await fetchWithSamplingFallback(body, retryBody => {
+            if (options?.connectionTest && request.providerKind === "openai-compatible") {
+                usedDefaultOutputLimit = !Object.prototype.hasOwnProperty.call(JSON.parse(retryBody), "max_tokens");
+            }
+            return fetch(fetchUrl, { method: "POST", headers, body: retryBody, signal: options?.signal });
+        }, options?.signal, {
+            configId: config.id, url: request.url, providerKind: request.providerKind,
+            connectionTest: options?.connectionTest,
+        });
 
         if (!res.ok) {
             const errText = await res.text().catch(() => "");
@@ -243,7 +250,7 @@ export async function simpleLLMCall(
             return { content: null, error: describeEmptyLLMResponse(data, finishReason, wasTruncated, config), finishReason, wasTruncated };
         }
 
-        return { content, finishReason, wasTruncated };
+        return { content, finishReason, wasTruncated, ...(usedDefaultOutputLimit ? { usedDefaultOutputLimit } : {}) };
     } catch (err) {
         console.warn("[simpleLLMCall] fetch error:", err);
         pushApiLog({
@@ -472,3 +479,4 @@ export function extractReasoningContent(data: Record<string, unknown>): string {
 
     return "";
 }
+

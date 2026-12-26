@@ -257,3 +257,119 @@ try {
     assert(![...storage.values()].join("").includes("private-test-key"));
 } finally { globalThis.fetch = nativeFetch; }
 console.log("Shared transport learns sampling restrictions for repeated direct and proxy calls.");
+
+
+// The relay sometimes discards upstream details and returns only this Chinese
+// validation message. Retry a reduced request once, preserving real chat limits.
+const genericError = JSON.stringify({error:{
+    message:"请求参数不符合规范，请检查参数后重试。 (request id: synthetic-test-123)",
+    type:"server_error",
+}});
+const genericScope = {...scope,configId:"generic"};
+result = await sequence(all,[[400,genericError]],genericScope);
+assert.deepEqual(result.sent,[all,expected]);
+assert.equal(await result.response.text(),"OK");
+result = await sequence(all,[],genericScope);
+assert.deepEqual(result.sent,[expected]);
+result = await sequence(all,[],{...genericScope,configId:"other-generic"});
+assert.deepEqual(result.sent,[all]);
+
+// Repeated generic failures must stop, and unsuccessful adjustments must not
+// enter the durable cache.
+const genericFailed = {...scope,configId:"generic-failed"};
+result = await sequence(all,[[400,genericError],[400,genericError]],genericFailed);
+assert.deepEqual(result.sent,[all,expected]);
+assert.equal(result.response.status,400);
+result = await sequence(all,[],genericFailed);
+assert.deepEqual(result.sent,[all]);
+for (const [status,message] of [
+    [401,genericError],[429,genericError],[500,genericError],
+    [400,JSON.stringify({error:{message:"请求参数不符合规范，请检查参数后重试。",type:"invalid_api_key"}})],
+    [400,JSON.stringify({error:{message:"请求参数不符合规范，请检查参数后重试。",type:"server_error",param:"model"}})],
+    [400,JSON.stringify({error:{message:"请求参数不符合规范，请检查参数后重试。余额不足",type:"server_error"}})],
+]) {
+    result = await sequence(all,[[status,message]],{...scope,configId:"generic-unrelated"});
+    assert.deepEqual(result.sent,[all]);
+}
+const genericAbort = new AbortController();
+calls=0;
+result = await fetchWithSamplingFallback(JSON.stringify(all),async ()=>{
+    calls++;
+    genericAbort.abort();
+    return new Response(genericError,{status:400});
+},genericAbort.signal,{...scope,configId:"generic-aborted"});
+assert.equal(calls,1);
+assert.equal(result.status,400);
+
+// Only an explicit single-message connection test may drop an optional cap.
+const probe = {model:original.model,messages:[{role:"user",content:"你好"}],max_tokens:4096};
+const probeScope = {...scope,configId:"probe",connectionTest:true};
+const {max_tokens,...minimalProbe}=probe;
+for (const error of [genericError,JSON.stringify({error:{message:"Unsupported parameter: max_tokens"}})]) {
+    result = await sequence(probe,[[400,error]],probeScope);
+    assert.deepEqual(result.sent,[probe,minimalProbe]);
+    assert.equal(await result.response.text(),"OK");
+}
+result = await sequence(probe,[],{...probeScope,connectionTest:false});
+assert.deepEqual(result.sent,[probe]);
+for (const [payload,testScope] of [
+    [probe,{...probeScope,connectionTest:false}],
+    [probe,{...probeScope,providerKind:"anthropic"}],
+    [{...probe,stream:true},probeScope],
+    [{...probe,tools:[{type:"function"}]},probeScope],
+    [{...probe,messages:[...probe.messages,...probe.messages]},probeScope],
+]) {
+    result = await sequence(payload,[[400,genericError]],testScope);
+    assert.deepEqual(result.sent,[payload]);
+}
+result = await sequence(probe,[[400,genericError],[400,genericError]],probeScope);
+assert.deepEqual(result.sent,[probe,minimalProbe]);
+assert.equal(result.response.status,400);
+
+// Test the actual simple-call builder and transport used by connection tests
+// and summaries, with only the unrelated IndexedDB logging module stubbed.
+const simpleHook = registerHooks({
+    resolve(specifier,context,nextResolve) {
+        if(specifier === "./api-log-store") return {url:"data:text/javascript,export function pushApiLog(){}",shortCircuit:true};
+        if(specifier === "./sse-json" || specifier === "./llm-temperature-fallback") return nextResolve(specifier+".ts",context);
+        return nextResolve(specifier,context);
+    },
+});
+const {buildSimpleLLMRequest,simpleLLMCall} = await import("../lib/api-helpers.ts");
+simpleHook.deregister();
+const config = {id:"integration-probe",provider:"Custom",baseUrl:"https://relay.invalid/v1",apiKey:"test",defaultModel:original.model};
+const probeOptions = {connectionTest:true,max_tokens:4096};
+assert.deepEqual(JSON.parse(buildSimpleLLMRequest(config,probe.messages,probeOptions).body),probe);
+assert.equal(JSON.parse(buildSimpleLLMRequest(config,probe.messages,{}).body).temperature,0.7);
+const nativeConfig = {...config,provider:"Anthropic",anthropicRelay:"native"};
+assert.equal(JSON.parse(buildSimpleLLMRequest(nativeConfig,probe.messages,probeOptions).body).max_tokens,4096);
+assert(!("temperature" in JSON.parse(buildSimpleLLMRequest(nativeConfig,probe.messages,probeOptions).body)));
+const googleConfig = {...config,provider:"Google"};
+const googleBody = JSON.parse(buildSimpleLLMRequest(googleConfig,probe.messages,probeOptions).body);
+assert.deepEqual(googleBody.generationConfig,{maxOutputTokens:4096});
+const reply = JSON.stringify({choices:[{message:{content:"你好！"},finish_reason:"stop"}]});
+try {
+    const sent = [];
+    globalThis.fetch=async (url,init)=>{
+        sent.push(JSON.parse(init.body));
+        return sent.length===1?new Response(genericError,{status:400}):new Response(reply,{headers:{"Content-Type":"application/json"}});
+    };
+    const response=await simpleLLMCall(config,probe.messages,probeOptions);
+    assert.equal(response.content,"你好！");
+    assert.equal(response.usedDefaultOutputLimit,true);
+    assert.deepEqual(sent,[probe,minimalProbe]);
+    // Summarization still uses its requested output cap and normal temperature.
+    sent.length=0;
+    const summary=await simpleLLMCall(config,probe.messages,{temperature:0.7,max_tokens:4096});
+    assert.equal(summary.content,"你好！");
+    assert.equal(summary.usedDefaultOutputLimit,undefined);
+    assert.deepEqual(sent,[{...probe,temperature:0.7},probe]);
+    sent.length=0;
+    globalThis.fetch=async (url,init)=>{
+        sent.push(JSON.parse(init.body));
+        return new Response(reply,{headers:{"Content-Type":"application/json"}});
+    };
+    await simpleLLMCall(config,probe.messages,{temperature:0.7,max_tokens:4096});
+    assert.deepEqual(sent,[probe]);
+} finally { globalThis.fetch=nativeFetch; }
+console.log("Generic relay fallback: bounded retries, confirmed rules, protected caps, scope isolation, connection test and summary transport passed.");
