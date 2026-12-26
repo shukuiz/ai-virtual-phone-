@@ -30,6 +30,7 @@ import { createPortal } from "react-dom";
 
 import { maybeRunSummarization } from "@/lib/memory-summarizer";
 import { loadCharacters } from "@/lib/character-storage";
+import FloatAsk from "./FloatAsk";
 import { Character } from "@/lib/character-types";
 import { loadCustomAppChatPlusActions, type RegisteredCustomAppChatPlusAction } from "@/lib/custom-app-chat-directives";
 import { CUSTOM_APPS_UPDATED_EVENT, getInstalledCustomApp } from "@/lib/custom-app-storage";
@@ -691,6 +692,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onToggleFanwaiMode: () => void;
     onOpenFanwaiTemplate: () => void;
     onOpenRichModal: (modal: RichModalKind) => void;
+    onAsk: () => void;
     onOpenCustomPlusAction: (action: RegisteredCustomAppChatPlusAction) => void;
     onStartVideoCall: () => void;
     onStartVoiceCall: () => void;
@@ -724,6 +726,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onToggleFanwaiMode,
     onOpenFanwaiTemplate,
     onOpenRichModal,
+    onAsk,
     onOpenCustomPlusAction,
     onStartVideoCall,
     onStartVoiceCall,
@@ -841,6 +844,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     // 却要遍历全部内置贴纸并解析自定义贴纸包，白白拖慢第一个字的响应。
     const suggestEnabled = !fanwaiMode && !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length >= 2;
     const plusMenuItems = [
+        ...(!isGroup && !fanwaiMode ? [{ icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 6 9 7 9-7"/></svg>, label: "匿名提问", onClick: onAsk }] : []),
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5"><path d="M14 2H5v20h14V7z M14 2v5h5 M8 12h8 M8 16h8"/></svg>, label: "文件", onClick: () => onOpenRichModal("file") },
         // 「表情」：默认藏着（输入栏本来就有表情按钮）；给美化主题用，比如把表情收进「更多」
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" y1="9" x2="9.01" y2="9" /><line x1="15" y1="9" x2="15.01" y2="9" /></svg>, label: "表情", themeOnly: true, onClick: onToggleEmojiPanel },
@@ -1420,6 +1424,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     // 自动生图失败：弹一次弹窗提示，关掉即消失（同一轮里多张失败只提示第一条）
     const [imageGenerationFailure, setImageGenerationFailure] = useState<string | null>(null);
     const [cloudDeletePending, setCloudDeletePending] = useState<{ count: number } | null>(null);
+    const [askFor, setAskFor] = useState("");
     const [showPlusMenu, setShowPlusMenu] = useState(false);
     const [customPlusActions, setCustomPlusActions] = useState<RegisteredCustomAppChatPlusAction[]>(() => loadCustomAppChatPlusActions());
     const [activeCustomChatPlus, setActiveCustomChatPlus] = useState<ActiveCustomChatPlus | null>(null);
@@ -6696,6 +6701,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         onToggleFanwaiMode: toggleFanwaiMode,
         onOpenFanwaiTemplate: () => setFanwaiTemplateOpen(true),
         onOpenRichModal: (modal: RichModalKind) => { setShowPlusMenu(false); setRichModal(modal); },
+        onAsk: () => { setShowPlusMenu(false); setAskFor(session.contactId); },
         onOpenCustomPlusAction: handleOpenCustomPlusAction,
         onStartVideoCall: () => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVideoCall(true); },
         onStartVoiceCall: () => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVoiceCall(true); },
@@ -7785,6 +7791,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             />
             ))}
 
+            {!session.isGroup && !fanwaiMode && character && character.id === session.contactId && (
+                <FloatAsk character={character} open={askFor === character.id}
+                    setOpen={open => setAskFor(open ? character.id : "")}
+                    share={text => chatTextInputRef.current?.appendText(text)} />
+            )}
             {showConfirmMultiDelete && (
                 <ConfirmDialog
                     title="删除选中消息？"

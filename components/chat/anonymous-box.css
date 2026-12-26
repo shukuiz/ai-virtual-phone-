@@ -1,0 +1,19 @@
+.aq-box,.aq-mail,.aq-alert{--aq:#506b84;--aq-paper:#f4f6f8;color:#233548;font:400 15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;letter-spacing:normal}
+.aq-box{position:fixed;inset:auto 0 0;margin:0 auto;padding:0;border:none;border-radius:24px 24px 0 0;width:min(100%,480px);max-width:none;max-height:88dvh;background:var(--aq-paper);overflow:hidden;text-align:left}
+.aq-box::backdrop{background:#0d1e3047;backdrop-filter:blur(5px)}
+.aq-box header,.aq-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.aq-box header{padding:10px 16px;background:white;border-bottom:1px solid #142d4510}
+.aq-box button,.aq-alert,.aq-mail{color:var(--aq);border:none;background:none;padding:9px 6px;cursor:pointer;font:inherit}
+.aq-box button:disabled{opacity:.42}
+.aq-body{padding:14px 18px calc(26px + env(safe-area-inset-bottom));overflow:auto;overscroll-behavior:contain;max-height:calc(88dvh - 70px);box-sizing:border-box}
+.aq-box textarea,.aq-box article,.aq-box .aq-row,.aq-mail,.aq-alert{display:block;box-sizing:border-box;width:100%;border-radius:16px;margin:8px 0;padding:15px;background:#fff;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap}
+.aq-box textarea{resize:vertical;min-height:110px;font:inherit;font-size:16px;color:#233548;border:1px solid #506b8429}
+.aq-box .aq-send{background:var(--aq);color:white;border-radius:30px;padding:10px 22px;margin-left:auto}
+.aq-actions{font-size:14px;justify-content:flex-start}
+.aq-box small,.aq-box p,.aq-box .aq-remove{display:block;font-size:13px;color:#617285;margin:4px 0 9px}
+.aq-box h3{font-size:16px;margin-top:24px}
+.aq-box .aq-row{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.aq-alert{position:relative;width:fit-content;max-width:92%;margin:6px auto;background:#f3f7fc;color:#405f7f;padding:9px 15px;font-size:13px;box-shadow:0 2px 12px #172d4110;z-index:2}
+.aq-mail{padding:12px 17px;margin:0 0 16px}
+.aq-box,.aq-alert{--aq:#476d9b;--aq-paper:#f1f5fa}
+.aq-alert{flex-shrink:0}
